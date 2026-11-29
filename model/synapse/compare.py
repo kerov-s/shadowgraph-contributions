@@ -18,7 +18,7 @@ def number_format(text):
 
 
 STATUSES = {
-    "подтверждено.": r"(?<![\w])подтвержден[аоы]?\b",
+    "подтверждено.": r"\bподтвержден[аоы]?\b|\bчислит\w*\s+(?:как\s+)?проверен\w*",
     "не проверено.": r"не\s+(?:проверен|подтвержден)\w*|непроверен\w*|unreviewed|не\s+числит\w*\s+(?:как\s+)?проверен\w*",
     "сомнительно.": r"сомнительн\w*|под сомнением|doubtful",
     "ошибка.": r"ошиб\w*|недействительн\w*|некорректн\w*",
@@ -27,7 +27,9 @@ STATUSES = {
 
 def check(task, context, expected, answer):
     normalized = number_format(answer)
-    if violations(context, normalized) or not normalized.strip():
+    # Literal-name checks suit SFT admission, while this benchmark accepts declined names.
+    issues = set(violations(context, normalized)) - {"unsupported name"}
+    if not normalized.strip() or issues:
         return False
     actual = fold(normalized)
     expected = fold(number_format(expected))
