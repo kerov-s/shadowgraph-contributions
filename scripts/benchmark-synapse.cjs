@@ -13,7 +13,8 @@ const { values: options } = parseArgs({
     'python-extra': {type:'string'},
     'rescore': {type:'string'},
     'qwen-only': {type:'boolean'},
-    'reuse-qwen': {type:'string'}
+    'reuse-qwen': {type:'string'},
+    'local-only': {type:'boolean'}
   }
 });
 if (Boolean(options['tiny-checkpoint']) !== Boolean(options['tiny-tokenizer'])) {
@@ -98,11 +99,15 @@ async function qwen(test, useBoard) {
   return message.content;
 }
 
-async function app(test) {
+async function app(test, localOnly=false) {
   const pre = test.previous;
   const reply = synapse.summarize(test.question,project,classifier,typeName,pre?.ageScope,pre?.incomeScope,pre);
   if(reply)return [reply.title,...reply.text,reply.table?synapse.serializeTable(reply.table):''].filter(Boolean).join('\n');
   const context = synapse.boardContext(test.question,project,{previous:pre,typeName});
+  if(localOnly){
+    const answer=synapse.boardSearch(context);
+    return [answer.title,...answer.text,answer.table?synapse.serializeTable(answer.table):''].filter(Boolean).join('\n');
+  }
   const history = pre?[{role:'assistant',content:pre.text.join('\n')}]:[];
   return synapse.generalReply(test.question,history,AbortSignal.timeout(150_000),false,context);
 }
@@ -137,6 +142,12 @@ async function measure(test, label, answer) {
 }
 
 async function main() {
+  if(options['local-only']){
+    const results=[];
+    for(const test of boardCases)results.push({name:test.name,question:test.question,synapse:await measure(test,'Синапс',value=>app(value,true))});
+    console.log(JSON.stringify({mode:'browser tools',passed:results.filter(item=>item.synapse.status==='pass').length,total:results.length,board:results},null,2));
+    return;
+  }
   if(options.rescore){
     const report=JSON.parse(fs.readFileSync(options.rescore,'utf8').replace(/^\ufeff/u,''));
     for(const [cases,runResults] of [[boardCases,report.board],[generalCases,report.general]]){

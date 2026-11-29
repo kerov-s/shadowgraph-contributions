@@ -57,7 +57,30 @@ assert.match(ask('Сколько связей у Анны Примеровой?'
 assert.match(ask('Сколько людей?').text.join(' '),/Людей: 2/u);
 assert.match(synapse.summarize('Почему эта связь?',project,null,String,null,null,null,{selectedIds:['a','c']}).text.join(' '),/работодателя/u);
 assert.match(synapse.summarize('Какой у неё доход?',project,null,String,null,null,null,{selectedIds:['a']}).text.join(' '),/32 000/u);
-assert.equal(ask('Какой доход у Анны Примеровой в 2023 году?'),null);
+const dated = ask('Какой доход у Анны Примеровой в 2023 году?');
+assert.deepEqual(dated.table.rows,[['Анна Примерова','40 000 RUB / месяц · 2022–2024']]);
+assert.deepEqual(ask('А в 2021?',dated).table.rows,[['Анна Примерова','32 000 RUB / месяц · 2020–2022']]);
+assert.match(ask('А за 2025?',dated).text.join(' '),/явно указанным периодом/u);
+assert.equal(synapse.hasBoardScope('А в 2021?',dated),true);
+assert.match(ask('А у второго какой был доход?',list).text.join(' '),/Борис Тестов.*52 000/su);
+const history={...project,nodes:[...nodes,
+  {id:'j2',type:'employment',label:'Аналитик · 2021–2023'},
+  {id:'j3',type:'employment',label:'Инженер · 2024'},
+  {id:'j4',type:'employment',label:'Руководитель · 2023'},
+  {id:'c2',type:'organization',label:'Другой центр'}
+],edges:[...edges,
+  {from:'a',to:'j2',label:'должность'}, {from:'j2',to:'c',label:'работает в'},
+  {from:'b',to:'j3',label:'должность'}, {from:'j3',to:'c',label:'работает в'},
+  {from:'b',to:'j4',label:'должность'}, {from:'j4',to:'c2',label:'работает в'}
+]};
+const companyAsk=(q,previous)=>synapse.summarize(q,history,model,String,null,null,previous,{selectedIds:['c']});
+const past=companyAsk('Кто работал в этой компании в 2023 году?');
+assert.deepEqual(past.table.rows,[['Анна Примерова','Аналитик · 2021–2023 · Учебный центр']]);
+assert.deepEqual(companyAsk('Кто работал в Учебном центре в 2023 году?').table.rows,past.table.rows);
+assert.match(companyAsk('Кто работал в неизвестной компании в 2023 году?').title,/Уточни организацию/u);
+assert.deepEqual(companyAsk('А за 2024?',past).table.rows,[['Борис Тестов','Инженер · 2024 · Учебный центр']]);
+assert(past.table.rowRefs[0].some(ref=>ref.id==='j2'));
+assert(!past.table.rowRefs[0].some(ref=>ref.id==='j1'));
 assert.equal(ask('Что известно про Анну Примерову?'),null);
 const notes={...project,nodes:[...project.nodes,{id:'n',type:'note',label:'Итоги встречи',detail:'Встреча завершилась переносом поставки.'}],
   files:[{id:'f',name:'Протокол.txt',text:'Логистика\nПричина переноса поставки: модернизация склада.\nНовый срок поставки: 14 декабря.'}],
@@ -112,4 +135,36 @@ assert.deepEqual(birthAsk('Кто родился 29.02.2000?').table.rows,[dates
 assert.deepEqual(birthAsk('Кто родился в 1994?').table.rows,[dates.table.rows[1]]);
 assert.match(birthAsk('где родилась Анна Примерова?').text.join(' '),/Учебный город/u);
 assert.match(birthAsk('Кто родился 30.02.2000?').text.join(' '),/Проверь дату/u);
+const topology={nodes:[
+  {id:'a',label:'Иван Речной',type:'person',review:'confirmed',detail:'Дата рождения: 1994-04-14'},
+  {id:'b',label:'Студия Маяк',type:'organization',review:'confirmed'},
+  {id:'c',label:'Ольга Лесная',type:'person',review:'unreviewed'},
+  {id:'d',label:'2000-04-01',type:'date',review:'confirmed'},
+  {id:'e',label:'1984-04-01',type:'date',review:'doubtful'}
+],edges:[
+  {from:'a',to:'b',label:'работает в',review:'confirmed'},
+  {from:'b',to:'c',label:'партнёр',review:'confirmed'},
+  {from:'a',to:'e',label:'дата события',review:'unreviewed'},
+  {from:'c',to:'d',label:'дата рождения',review:'confirmed'}
+],files:[{id:'f',name:'протокол.txt',text:'Раздел о поставке.\nЛот B2, деталь Кассиопея.\nПоставка упомянута в журнале.\nКассиопея и поставка проверены по акту.'}]};
+const graphAsk=q=>synapse.summarize(q,topology,model,String);
+const shortest=graphAsk('Кратчайший путь между Ivan Rechnoy и Ольга Лесная по подтверждённым связям');
+assert.equal(shortest.table.rows.length,2);
+assert.equal(shortest.table.rows[0][2],'Студия Маяк');
+assert.equal(graphAsk('Сколько подтверждённых людей?').text[0],'person · карточек: 1.');
+assert.deepEqual(graphAsk('Покажи сомнительные карточки').table.rows.map(row=>row[0]),['1984-04-01']);
+assert.equal(graphAsk('Найди мостики между группами').table.rows[0][0],'Студия Маяк');
+assert.match(graphAsk('Что стоит проверить?').table.rows.flat().join(' '),/раньше даты рождения/u);
+assert.equal(synapse.boardContext('Что известно про Иван Речней?',topology).records[0].id,'a');
+assert.equal(synapse.boardContext('Кассиопея поставка',topology).materials[0].position,4);
+assert.equal(synapse.classify('сводка',model).name,'overview');
+assert.equal(synapse.classify('связи',model).name,'connections');
+const narrative={entities:[
+  {key:'p',type:'person',label:'Иван Речной',evidence:[{path:'строка 1'}]},
+  {key:'o',type:'organization',label:'Студия Маяк',evidence:[{path:'строка 2'}]}
+],relations:[]};
+synapse.annotateNarrative('Иван Речной выступил на встрече.\nОн работает в Студия Маяк. Слухов о других работах нет.',narrative,'отчёт.txt');
+assert.deepEqual(narrative.relations.map(({from,to,label,label64})=>[from,to,label,label64.path]),[['p','o','работает в','строка 2']]);
+const grounded=synapse.localDraftInput('Покажи дату',synapse.boardContext('Иван Речной',topology));
+assert.equal(synapse.groundedDraft('Иван Речной родился в 2003 году.',grounded),'');
 console.log('PASS — exact calculations, context, graph counts, source excerpts and follow-up tables');

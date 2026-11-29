@@ -30,6 +30,7 @@ class Config:
 
 PROFILES = {
     "1b": Config(32768, 1536, 24, 24, 4, 7424, 2048),
+    "small": Config(16384, 768, 14, 12, 4, 2048, 1024),
     "tiny": Config(768, 96, 2, 4, 2, 256, 128),
 }
 
@@ -56,15 +57,20 @@ class Attention(nn.Module):
         k = k.reshape(batch, length, config.kv_heads, config.head_width).transpose(1, 2)
         v = v.reshape(batch, length, config.kv_heads, config.head_width).transpose(1, 2)
         q, k = rotary(q, cos, sin), rotary(k, cos, sin)
+        mask = None
         if past is not None:
             k = torch.cat((past[0], k), dim=2)
             v = torch.cat((past[1], v), dim=2)
+            if length > 1:
+                keys = torch.arange(k.size(2), device=x.device)
+                positions = torch.arange(length, device=x.device) + past[0].size(2)
+                mask = keys[None, :] <= positions[:, None]
         cache = (k, v) if use_cache else None
         if config.heads != config.kv_heads:
             repeats = config.heads // config.kv_heads
             k = k.repeat_interleave(repeats, dim=1)
             v = v.repeat_interleave(repeats, dim=1)
-        out = F.scaled_dot_product_attention(q, k, v, is_causal=past is None)
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=past is None)
         return self.output(out.transpose(1, 2).reshape(batch, length, width)), cache
 
 
@@ -108,8 +114,6 @@ class Synapse(nn.Module):
         start = cache[0][0].size(2) if cache is not None else 0
         if not length or start + length > self.config.context:
             raise ValueError("Input is empty or exceeds the model context")
-        if cache is not None and length != 1:
-            raise ValueError("Cached decoding accepts one new token per call")
         x = self.embedding(tokens)
         rotary_width = self.config.head_width
         positions = torch.arange(start, start + length, device=x.device, dtype=torch.float32)
