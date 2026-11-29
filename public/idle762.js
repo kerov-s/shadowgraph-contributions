@@ -241,7 +241,7 @@
             draft.textContent = text;
             if (atEnd) messages.scrollTop = messages.scrollHeight;
           });
-        } else if (endpoint) turn.answer = await engine.cloudReply(endpoint, turn.question, history, controller.signal);
+        } else if (endpoint) turn.answer = (await engine.cloudReply(endpoint, turn.question, history, controller.signal)).answer;
         else throw Error('Общая модель на этом сайте пока не подключена. Здесь доступны встроенные ответы Синапса.');
       } catch (error) {
         turn.error = controller.signal.aborted ? 'Синапс не успел ответить.' : error.rateLimited ? error.message
