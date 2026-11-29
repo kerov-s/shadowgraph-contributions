@@ -1,0 +1,14 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
+  "name": "shadowgraph-synapse",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-28",
+  "workers_dev": true,
+  "preview_urls": false,
+  "ai": { "binding": "AI" },
+  "ratelimits": [{ "name": "SYNAPSE_LIMIT", "namespace_id": "7590", "simple": { "limit": 4, "period": 60 } }],
+  "vars": {
+    "SYNAPSE_MODEL": "@cf/qwen/qwen3.8-27b",
+    "SYNAPSE_ALLOWED_ORIGINS": "https://shadowgraph-ux.github.io"
+  }
+}
