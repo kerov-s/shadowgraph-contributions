@@ -31,8 +31,10 @@ class PackedCorpus:
 
     def batch(self, size, random, device):
         indices = torch.randint(self.rows, (size,), generator=random)
-        tokens = self.ids[indices].long().to(device)
-        supervised = self.mask[indices, 1:].bool().to(device)
+        mask = self.mask[indices, 1:]
+        end = int(mask.nonzero()[:, 1].max()) + 1
+        tokens = self.ids[indices, :end + 1].long().to(device)
+        supervised = mask[:, :end].bool().to(device)
         return tokens[:, :-1], tokens[:, 1:].masked_fill(~supervised, -100)
 
 
@@ -83,7 +85,7 @@ def train(args):
     config = PROFILES[args.profile]
     device = choose_device(args.device)
     if config.layers > 2 and device.type == "cpu" and not args.allow_cpu:
-        raise ValueError("The 1b profile needs a large training device. Use CUDA, --profile tiny, or explicitly pass --allow-cpu.")
+        raise ValueError("Use CUDA, --profile tiny, or explicitly pass --allow-cpu for CPU training.")
     corpus = PackedCorpus(args.corpus)
     validation = PackedCorpus(args.validation) if args.validation else None
     if corpus.context > config.context or corpus.meta["vocabulary"] > config.vocabulary:

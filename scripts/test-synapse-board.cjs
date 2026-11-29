@@ -135,4 +135,36 @@ assert.deepEqual(birthAsk('Кто родился 29.02.2000?').table.rows,[dates
 assert.deepEqual(birthAsk('Кто родился в 1994?').table.rows,[dates.table.rows[1]]);
 assert.match(birthAsk('где родилась Анна Примерова?').text.join(' '),/Учебный город/u);
 assert.match(birthAsk('Кто родился 30.02.2000?').text.join(' '),/Проверь дату/u);
+const topology={nodes:[
+  {id:'a',label:'Иван Речной',type:'person',review:'confirmed',detail:'Дата рождения: 1994-04-14'},
+  {id:'b',label:'Студия Маяк',type:'organization',review:'confirmed'},
+  {id:'c',label:'Ольга Лесная',type:'person',review:'unreviewed'},
+  {id:'d',label:'2000-04-01',type:'date',review:'confirmed'},
+  {id:'e',label:'1984-04-01',type:'date',review:'doubtful'}
+],edges:[
+  {from:'a',to:'b',label:'работает в',review:'confirmed'},
+  {from:'b',to:'c',label:'партнёр',review:'confirmed'},
+  {from:'a',to:'e',label:'дата события',review:'unreviewed'},
+  {from:'c',to:'d',label:'дата рождения',review:'confirmed'}
+],files:[{id:'f',name:'протокол.txt',text:'Раздел о поставке.\nЛот B2, деталь Кассиопея.\nПоставка упомянута в журнале.\nКассиопея и поставка проверены по акту.'}]};
+const graphAsk=q=>synapse.summarize(q,topology,model,String);
+const shortest=graphAsk('Кратчайший путь между Ivan Rechnoy и Ольга Лесная по подтверждённым связям');
+assert.equal(shortest.table.rows.length,2);
+assert.equal(shortest.table.rows[0][2],'Студия Маяк');
+assert.equal(graphAsk('Сколько подтверждённых людей?').text[0],'person · карточек: 1.');
+assert.deepEqual(graphAsk('Покажи сомнительные карточки').table.rows.map(row=>row[0]),['1984-04-01']);
+assert.equal(graphAsk('Найди мостики между группами').table.rows[0][0],'Студия Маяк');
+assert.match(graphAsk('Что стоит проверить?').table.rows.flat().join(' '),/раньше даты рождения/u);
+assert.equal(synapse.boardContext('Что известно про Иван Речней?',topology).records[0].id,'a');
+assert.equal(synapse.boardContext('Кассиопея поставка',topology).materials[0].position,4);
+assert.equal(synapse.classify('сводка',model).name,'overview');
+assert.equal(synapse.classify('связи',model).name,'connections');
+const narrative={entities:[
+  {key:'p',type:'person',label:'Иван Речной',evidence:[{path:'строка 1'}]},
+  {key:'o',type:'organization',label:'Студия Маяк',evidence:[{path:'строка 2'}]}
+],relations:[]};
+synapse.annotateNarrative('Иван Речной выступил на встрече.\nОн работает в Студия Маяк. Слухов о других работах нет.',narrative,'отчёт.txt');
+assert.deepEqual(narrative.relations.map(({from,to,label,label64})=>[from,to,label,label64.path]),[['p','o','работает в','строка 2']]);
+const grounded=synapse.localDraftInput('Покажи дату',synapse.boardContext('Иван Речной',topology));
+assert.equal(synapse.groundedDraft('Иван Речной родился в 2003 году.',grounded),'');
 console.log('PASS — exact calculations, context, graph counts, source excerpts and follow-up tables');

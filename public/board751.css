@@ -210,7 +210,7 @@ body:not(.home67):has(#synapse751:not([hidden])) #toast{top:calc(var(--top65,64p
 }
 .synapse-answer751 button{text-decoration:underline;text-underline-offset:2px}
 .synapse-answer751 button:hover,.synapse-prompts751 button:hover{background:var(--active736,#362d43)}
-#synapseWeb[aria-pressed="true"]{
+.synapse-prompts751 button[aria-pressed="true"]{
   border-color:var(--accent736,#bba5e6);
   background:color-mix(in srgb,var(--sg-accent67,#aa96e9) 23%,var(--surface736,#17151c));
 }
