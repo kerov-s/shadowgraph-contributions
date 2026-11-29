@@ -27,7 +27,9 @@
   const cardRef = node => ({id:node.id,label:node.label||'Карточка'});
   const capped = (items, max=4) => items.slice(0,max);
   const response = (title, text=[], refs=[]) => ({title,text,refs});
-  const hasBoardScope=question=>/(?:^|\s)(?:(?:на|в|по)\s+(?:(?:этой|текущей)\s+)?доске|(?:в|по)\s+(?:(?:этом|текущем)\s+)?проект[еу]|(?:из|в|на|по)\s+(?:этой|выбранной|текущей)\s+карточк[еи]|(?:все|эти|выбранные)\s+карточки)(?=$|[^\p{L}\p{N}])/iu.test(question);
+  const ordinalQuestion=/^(?:а\s+)?(?:у|про|для)\s+(первого|первой|второго|второй|третьего|третьей|четвертого|четвертой|пятого|пятой|\d+)(?:-го|-й)?[\s?!.,]*$/u;
+  const hasBoardScope=(question,previous)=>Boolean(previous?.followUp&&ordinalQuestion.test(normalize(question).trim()))
+    ||/(?:^|\s)(?:(?:на|в|по)\s+(?:(?:этой|текущей)\s+)?доске|(?:в|по)\s+(?:(?:этом|текущем)\s+)?проект[еу]|(?:из|в|на|по)\s+(?:этой|выбранной|текущей)\s+карточк[еи]|(?:все|эти|выбранные)\s+карточки|(?:дат[аеуы] рождения|год рождения|день рождения)\s+(?:у\s+)?(?:всех|каждого|каждой|людей)|когда\s+все\s+родились)(?=$|[^\p{L}\p{N}])/iu.test(question);
   function markdownTableAt(lines,start){
     function cells(line=''){
       const text=line.trim();
@@ -61,7 +63,7 @@
     return [row(table.headings),row(table.headings.map(()=>'---')),...table.rows.map(row)].join('\n');
   }
 
-  function quickReply(question){
+  function quickReply(question,{allowNumber=true}={}){
     const text=normalize(question).replace(/[^\p{L}\p{N}\s-]+/gu,' ').trim().replace(/\s+/g,' ');
     if(/^(?:ку+|ку ку|привет(?:ик)?|прив|здарова|здорова|здравствуй(?:те)?|доброе утро|добрый (?:день|вечер)|хай|хей|hello|hi|hey)(?: синапс)?$/.test(text))
       return response('Ку!',['Что обсудим? Можешь спросить про доску или задать обычный вопрос.']);
@@ -71,6 +73,10 @@
       return response('Пожалуйста!',['Если понадоблюсь, я здесь.']);
     if(/^(?:пока|до встречи|до свидания|увидимся|bye)(?: синапс)?$/.test(text))
       return response('До встречи!');
+    if(allowNumber&&/^\d{1,12}$/u.test(String(question).trim()))
+      return response('Число '+String(question).trim(),['Уточни, что нужно сделать с этим числом. Например, посчитать выражение или найти значение на доске.']);
+    if(/^(?:(?:а )?какие (?:у тебя )?планы на сегодня|что (?:будем делать|делать) сегодня)(?: синапс)?$/u.test(text))
+      return response('План на сегодня',['Можем разобрать материалы на доске, проверить спорные связи или собрать отчёт. Что из этого нужно сделать сегодня?']);
     if(/^(?:кто ты|как тебя зовут|ты кто|назови себя|представься|(?:(?:ты|а ты) )?(?:какая|какой|чья|что за) (?:(?:ты|у тебя) )?(?:языковая )?модель(?: ты)?|what model are you)(?: синапс)?$/.test(text))
       return response('Синапс 2.0',['Я Синапс 2.0, помощник команды SHADOWGRAPH.']);
     if(/^(?:(?:кто|какая компания) (?:тебя |вас )?(?:создал[аи]?|разработал[аи]?|сделал[аи]?)(?: тебя| вас| синапс[а]?)?|кто (?:твой )?(?:создатель|разработчик)|who (?:made|created) you)(?: синапс)?$/.test(text))
@@ -293,14 +299,111 @@
   const factCategories=[
     {title:'Адрес и место проживания',question:/адрес|прожива|живет|живут|место жительства/u,types:['address','location','map'],exclude:/работ|юридическ/u},
     {title:'Контакты',question:/контакт|телефон|электронн\S* почт|email|e-mail|никнейм|соцсет|аккаунт/u,types:['phone','email','username','account'],filters:[[/телефон|номер/u,'phone'],[/почт|email|e-mail/u,'email'],[/аккаунт|никнейм|соцсет/u,'username','account']]},
-    {title:'Даты рождения',question:/дата рождения|год рождения|родил[са]|родил\S*|день рождения/u,types:['date'],relation:/рожд/u},
     {title:'Образование',question:/образовани|обучал|учился|училась|где учит|вуз|университет/u,types:['education'],fields:/образовани|учеб|вуз/u},
     {title:'Родственные связи',question:/родствен|семья|семьи|партнер|супруг|дети|мать|отец|брат|сестра/u,types:['person'],relation:/семья|родств|отец|мать|сын|дочь|супруг|брат|сестр/u},
     {title:'Транспорт',question:/автомобил|машин|транспорт|мотоцикл/u,types:['vehicle'],fields:/автомобил|транспорт/u},
     {title:'Питомцы и увлечения',question:/питом|хобби|увлечен/u,types:['pet','hobby'],fields:/питом|хобби|увлечен/u},
     {title:'Финансовые сведения',question:/расход|сбережен|долг|кредит|бюджет/u,types:['expense','savings','debt','budget'],filters:[[/расход/u,'expense'],[/сбережен/u,'savings'],[/долг|кредит/u,'debt'],[/бюджет/u,'budget']]},
-    {title:'Сведения из карточек',question:/возраст|гражданств|национальност|место рождения/u,types:['profilefact'],fields:/возраст|гражданств|национальност|место рождения/u}
+    {title:'Сведения из карточек',question:/возраст|гражданств|национальност|место рождения|где родил/u,types:['profilefact'],fields:/возраст|гражданств|национальност|место рождения/u}
   ];
+  const birthLabel=/^(?:дат[аеуы]? рождения|год рождения|день рождения|родил(?:ся|ась)|д\s*\.?\s*р\.?|dob|date[ _-]?of[ _-]?birth|birth[ _-]?date|birthday)(?=$|[\s:—–-])/u;
+  const birthDateText=/\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b/u;
+  function parseBirthDate(value,yearAllowed=false){
+    const text=normalize(value).trim().replace(/\s+(?:г\.?|года)$/u,'').replace(/\.$/u,'');
+    if(yearAllowed&&/^\d{4}$/u.test(text)){
+      const year=Number(text);
+      return year>=1000&&year<=new Date().getFullYear()?{key:text,label:text,year}:null;
+    }
+    const iso=text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/u);
+    const local=text.match(/^(\d{1,2})([./-])(\d{1,2})\2(\d{4})$/u);
+    if(!iso&&!local)return null;
+    const [year,month,day]=(iso?iso.slice(1):[local[4],local[3],local[1]]).map(Number);
+    const date=new Date(year,month-1,day);
+    if(year<1000||date.getFullYear()!==year||date.getMonth()!==month-1||date.getDate()!==day||date.getTime()>Date.now())return null;
+    const pad=value=>String(value).padStart(2,'0');
+    return {key:year+'-'+pad(month)+'-'+pad(day),label:pad(day)+'.'+pad(month)+'.'+year,year};
+  }
+  function birthDatesReply(question,nodes,byId,pairs,previous,subject){
+    const text=normalize(question).trim();
+    if(!/(?:дат[аеуы] рождения|год рождения|день рождения|(?:когда|кто)[^?!.]{0,32}\sродил(?:ся|ась|ись)|date of birth|birthdays?)/u.test(text))return null;
+    if(/^(?:что такое|что значит) /u.test(text)&&!hasBoardScope(text))return null;
+    const people=nodes.filter(node=>node.type==='person'&&node.review!=='error');
+    const named=namedCards(question,people);
+    const all=/(?:^|\s)(?:всех|все|каждого|каждой|каждому|по всем)(?=$|[\s?,.!])/u.test(text);
+    const asGroup=/(?:^|\s)у (?:них|этих людей)(?=$|[\s?,.!])/u.test(text);
+    const reverse=text.match(birthDateText)?.[0]||text.match(/(?:кто|люд\p{L}*)\s+родил\p{L}*\s+в\s+(\d{4})(?=\D|$)/u)?.[1];
+    const filter=reverse?parseBirthDate(reverse,true):null;
+    let selected=all?people:named.length?named:subject?.type==='person'?[subject]:people;
+    if(!all&&!named.length&&asGroup){
+      const ids=new Set(previous?.followUp?.ids||previous?.refs?.map(ref=>ref.id)||[]);
+      selected=people.filter(person=>ids.has(person.id));
+      if(!selected.length)return response('Даты рождения',['Уточни, о каких людях вопрос.']);
+    }else if(!all&&!named.length&&!subject&&!reverse){
+      const qualifier=text.match(/(?:дат[аеуы] рождения|день рождения|год рождения|(?:когда)\s+родил(?:ся|ась))\s+(?:у\s+)?([^?!.]+?)\s*[?!.]*$/u)?.[1];
+      if(qualifier&&!hasBoardScope(text)&&!/^(?:на доске|людей|люди|человек)$/u.test(qualifier)){
+        const terms=words(qualifier).map(nameStem);
+        selected=people.filter(person=>terms.length&&terms.every(term=>words(person.label).map(nameStem).includes(term)));
+        if(selected.length!==1)return response('Даты рождения',['Уточни имя как на карточке.'],capped(selected,8).map(cardRef));
+      }
+    }
+    if(reverse&&!filter)return response('Даты рождения',['Проверь дату. Можно указать день, месяц и год или только год.']);
+    if(!selected.length)return response('Даты рождения',['На доске пока нет карточек людей.']);
+    const rows=[],refs=new Map();
+    let known=0,missing=0,conflicts=0;
+    for(const person of selected){
+      const dates=new Map();
+      function add(value,source){
+        const date=parseBirthDate(value,true);
+        if(!date)return;
+        if(!dates.has(date.key))dates.set(date.key,{...date,sources:new Map()});
+        dates.get(date.key).sources.set(source.id,source);
+      }
+      for(const value of [person.birthDate,person.birthdate,person.dateOfBirth,person.dob])add(value,person);
+      for(const fact of Array.isArray(person.profileFacts)?person.profileFacts:[]){
+        if(birthLabel.test(normalize(fact?.name).trim()))add(fact.value,person);
+      }
+      function readLabel(value,source){
+        const field=normalize(value).trim().replace(/^[-* ]+/u,'').replaceAll('**','');
+        const match=field.match(/^([^:—]+?)\s*[:—]\s*(.+)$/u);
+        if(match&&birthLabel.test(match[1].trim()))add(match[2],source);
+      }
+      for(const line of String(person.detail||'').split(/\r?\n/u))readLabel(line,person);
+      for(const edge of pairs.get(person.id)||[]){
+        const node=byId.get(edge.from===person.id?edge.to:edge.from);
+        if(node===person||!['date','profilefact','note','value'].includes(node.type)
+          ||node.review==='error'||edge.review==='error'||/место рождения/u.test(normalize(node.label)))continue;
+        readLabel(node.label,node);
+        if(birthLabel.test(normalize(edge.label).trim()))add(node.label,node);
+      }
+      const fullYears=new Map();
+      for(const date of dates.values())if(date.key.length!==4)fullYears.set(date.year,date);
+      for(const [key,date] of dates){
+        if(key.length!==4||!fullYears.has(date.year))continue;
+        const full=fullYears.get(date.year);
+        for(const [id,source] of date.sources)full.sources.set(id,source);
+        dates.delete(key);
+      }
+      const values=[...dates.values()];
+      if(filter&&!values.some(date=>filter.key.length===4?date.year===filter.year:date.key===filter.key))continue;
+      if(values.length===0)missing++;
+      else if(values.length>1)conflicts++;
+      else known++;
+      if(rows.length<60){
+        refs.set(person.id,person);
+        for(const date of values)for(const [id,source] of date.sources)refs.set(id,source);
+        rows.push({id:person.id,cells:[person.label,values.length?values.map(value=>value.label).sort().join(' · '):'—',
+          values.length>1?'Расходятся':values.length?values[0].key.length===4?'Указан год':'Указана дата':'Нет записи']});
+      }
+    }
+    if(filter&&!rows.length)return response('Даты рождения',['Совпадений с '+filter.label+' в карточках людей не найдено.']);
+    const total=known+missing+conflicts;
+    const notes=['Людей: '+total+' · дата или год указаны: '+known+' · нет записи: '+missing+' · расходятся: '+conflicts+'.'];
+    if(total>rows.length)notes.push('В таблице первые '+rows.length+' из '+total+' человек.');
+    return {...response('Даты рождения по карточкам',notes,capped([...refs.values()],40).map(cardRef)),
+      followUp:{question:'Дата рождения',ids:rows.map(row=>row.id)},
+      table:{headings:['Человек','Дата рождения','Сведения'],rows:rows.map(row=>row.cells)}};
+  }
+
   function ageReply(question,nodes,byId,pairs,previous,subject=null){
     const text=normalize(question).trim();
     if(/^что (?:такое|значит) возраст(?=$|[\s?!.])/u.test(text)&&!hasBoardScope(text))return null;
@@ -380,7 +483,7 @@
     if(!matches.length)return null;
 
     const qualifier=text.match(/(?:^|\s)у (?!кого(?:\s|$))([^?]+?)(?: на доске)?(?:\?|$)/u)?.[1]
-      ||text.match(/^(?:где живет|где проживает|когда родил(?:ся|ась)|где учил(?:ся|ась))\s+([^?]+?)(?: на доске)?(?:\?|$)/u)?.[1];
+      ||text.match(/^(?:где живет|где проживает|где родил(?:ся|ась)|где учил(?:ся|ась))\s+([^?]+?)(?: на доске)?(?:\?|$)/u)?.[1];
     const nameTerms=words(qualifier).map(nameStem);
     const selected=subject?[subject]:named.length?named:qualifier?people.filter(node=>nameTerms.length&&nameTerms.every(term=>words(node.label).map(nameStem).includes(term))):people;
     const reverse=text.match(/\b\d{4}-\d{2}-\d{2}\b/u)?.[0];
@@ -484,7 +587,7 @@
   }
 
   function followOrdinal(question,previous,byId){
-    const match=normalize(question).trim().match(/^(?:а\s+)?(?:у|про|для)\s+(первого|первой|второго|второй|третьего|третьей|четвертого|четвертой|пятого|пятой|\d+)(?:-го|-й)?[\s?!.,]*$/u);
+    const match=normalize(question).trim().match(ordinalQuestion);
     if(!match||!previous?.followUp)return null;
     const group=[['первого','первой'],['второго','второй'],['третьего','третьей'],['четвертого','четвертой'],['пятого','пятой']];
     const position=/^\d+$/.test(match[1])?Number(match[1])-1:group.findIndex(words=>words.includes(match[1]));
@@ -566,7 +669,6 @@
     const timedCareer=/(?:зарплат|доход|работ|зарабат)/u.test(requested)
       &&/(?:^|\s)(?:в|за|на|до|после|с|по)(?: период)?\s+(?:19|20)\d{2}\b/u.test(requested);
     const detailed=timedCareer||/сравни|сопостав|отлича|противореч|совпада|почему|объясни|проанализируй|обобщи|сделай вывод|что известно|что говорит|подтвержда|обоснуй|только/u.test(requested);
-    if(detailed&&!ordinal)return null;
     const scoped=ordinal?.question||question;
     const previousPeople=previous?.incomePeople||previous?.followUp?.ids;
     const previousPerson=previousPeople?.length===1?previousPeople[0]:null;
@@ -574,6 +676,9 @@
     const focusedPerson=contextualQuestion(question)&&focused&&byId.get(focused)?.type==='person'?
       byId.get(focused):null;
     const subject=ordinal?.subject||(!namedCards(question,nodes.filter(node=>node.type==='person')).length?focusedPerson:null);
+    const births=birthDatesReply(scoped,nodes,byId,pairs,previous,subject);
+    if(births)return births;
+    if(detailed&&!ordinal)return null;
     const factual=ageReply(scoped,nodes,byId,pairs,previousAges,subject)
       ||careerReply(scoped,nodes,byId,pairs,previousIncome,{subject,previous})||boardFacts(scoped,nodes,byId,pairs,subject)
       ||tableReply(question,nodes,pairs,typeName,previous);
