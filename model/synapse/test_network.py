@@ -2,14 +2,19 @@ import unittest
 
 import torch
 
-from network import PROFILES, Synapse
+from network import PROFILES, Synapse, parameter_count
 
 
 class SynapseTests(unittest.TestCase):
     def test_parameter_count(self):
-        with torch.device("meta"):
-            model = Synapse(PROFILES["1b"])
-        self.assertEqual(sum(weight.numel() for weight in model.parameters()), 1_003_562_496)
+        counts = {"120b": 120_030_375_936, "1b": 1_003_562_496, "small": 100_685_568}
+        for name, config in PROFILES.items():
+            with self.subTest(profile=name), torch.device("meta"):
+                model = Synapse(config)
+                actual = sum(weight.numel() for weight in model.parameters())
+                self.assertEqual(actual, parameter_count(config))
+                if name in counts:
+                    self.assertEqual(actual, counts[name])
 
     def test_cached_decoding_matches_full_attention(self):
         model = Synapse(PROFILES["tiny"]).eval()
@@ -28,6 +33,15 @@ class SynapseTests(unittest.TestCase):
             original, _ = model(before)
             changed, _ = model(after)
         torch.testing.assert_close(original[:, :2], changed[:, :2])
+
+    def test_training_projection_matches_supervised_logits(self):
+        model = Synapse(PROFILES["tiny"]).eval()
+        tokens = torch.tensor([[1, 12, 98, 41], [2, 13, 23, 45]])
+        mask = torch.tensor([[False, False, True, True], [False, True, False, True]])
+        with torch.inference_mode():
+            complete, _ = model(tokens)
+            supervised, _ = model(tokens, logits_mask=mask)
+        torch.testing.assert_close(supervised, complete[mask], atol=1e-5, rtol=1e-5)
 
     def test_cached_chunk_matches_full_attention(self):
         model = Synapse(PROFILES["tiny"]).eval()

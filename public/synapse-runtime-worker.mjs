@@ -17,10 +17,15 @@ function load(kind) {
   if (!loaders.has(kind)) {
     const embedding = kind === 'embedding';
     const base = new URL('./synapse-models/' + kind + '/', import.meta.url);
+    const asset = name => {
+      const url = new URL(name, base);
+      if (!embedding) url.search = new URL(import.meta.url).search;
+      return url;
+    };
     const ready = Promise.all([
-      InferenceSession.create(new URL(embedding ? 'embedding.onnx' : 'synapse.onnx', base).href, { executionProviders: ['wasm'] }),
-      json(new URL('tokenizer.json', base)),
-      json(new URL(embedding ? 'tokenizer_config.json' : 'model.json', base))
+      InferenceSession.create(asset(embedding ? 'embedding.onnx' : 'synapse.onnx').href, { executionProviders: ['wasm'] }),
+      json(asset('tokenizer.json')),
+      json(asset(embedding ? 'tokenizer_config.json' : 'model.json'))
     ]).then(([session, config, metadata]) => ({ session, tokenizer: new Tokenizer(config, embedding ? metadata : {}), metadata }))
       .catch(error => { loaders.delete(kind); throw error; });
     loaders.set(kind, ready);

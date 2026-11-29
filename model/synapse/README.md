@@ -4,9 +4,31 @@
 
 Код покрывает подготовку данных, обучение, сохранение и возобновление работы. На доске режим **Модель small** запускает экспорт INT4 через ONNX Runtime Web и WASM. Режим **По смыслу** использует отдельную модель эмбеддингов и показывает фрагменты из проекта. Ассеты загружаются при первом запросе в соответствующем режиме.
 
+## Предобучение 120B с нуля
+
+Профиль `120b` описывает плотную модель с **120 030 375 936 параметрами**, 80 слоями и контекстом до 2 048 токенов. Команда `python model/synapse/run.py count --profile 120b` проверяет размер без выделения памяти для весов. Скрипт [распределённого обучения](train_distributed.py) создаёт случайные веса, делит параметры и состояния AdamW между видеокартами, выполняет проходы в BF16 и сохраняет обученные части весов. Для запуска нужен кластер Linux с NVIDIA GPU, поддержкой BF16 и NCCL. [PyTorch FSDP2](https://docs.pytorch.org/tutorials/intermediate/FSDP_tutorial.html)
+
+Оценка памяти для этого способа обучения составляет **1,92 ТБ суммарно** только на параметры, градиенты и состояния AdamW. Для активаций и обмена между GPU нужна дополнительная память. Одна контрольная точка занимает около **1,44 ТБ**. Каталоги данных и контрольных точек должны быть доступны на всех узлах по одним и тем же путям.
+
+[20 текстов предобучения](examples/synapse3-text.jsonl) и [40 диалогов](examples/synapse3-chat.jsonl) подходят для проверки формата и короткого прогона на малом профиле. Для полезной универсальной модели нужен отдельный корпус с разнообразными текстами и отложенной оценкой. Порядок величины по оценке Chinchilla для плотного профиля 120B составляет триллионы токенов. [Исследование Chinchilla](https://arxiv.org/abs/2203.15556)
+
+Для предобучения подготовьте два корпуса в режиме `text` с одним токенизатором, словарём до 65 536 записей и длиной контекста до 2 048. Выполните команду на каждом узле кластера. Значения переменных ниже соответствуют размеру кластера, адресу подключения, идентификатору задания и рассчитанному числу шагов.
+
+```bash
+torchrun --nnodes "$TRAIN_NODES" --nproc-per-node "$GPU_PER_NODE" \
+  --rdzv-backend c10d --rdzv-endpoint "$TRAIN_RENDEZVOUS" --rdzv-id "$TRAIN_JOB_ID" \
+  model/synapse/train_distributed.py --profile 120b --corpus /shared/synapse/train \
+  --validation /shared/synapse/validation --output /shared/synapse/base \
+  --steps "$TRAIN_STEPS"
+```
+
+Продолжение принимает `--resume` с путём к готовому каталогу `step-XXXXXXXX`. Для обучения диалогу подготовьте корпуса в режиме `chat` с тем же токенизатором, задайте новый каталог вывода и передайте `--initialize` с контрольной точкой предобучения. Каталоги с суффиксом `.partial` относятся к незавершённым записям.
+
 ## Учебный корпус для small
 
-[Учебный корпус Синапса 3.0](examples/synapse3-chat.jsonl) содержит 24 диалога общего чата и 16 сценариев с данными вымышленных досок. В нём есть задачи по коду, математике, проверке предпосылок и ссылки на материалы. Сценарии доски проходят проверку `verify_board.py` при сборке. Этот корпус предназначен для следующих прогонов обучения и оценки. Текущие веса small обучались на исходном корпусе ниже. Облачный режим использует готовый gpt-oss-120b. [Облачная конфигурация](../../server/synapse/README.md)
+[Новый прогон и результаты](../../docs/synapse-benchmark/README.md) сравнивают исходные веса small, дообученные веса и Qwen3.5 9B на отдельных вымышленных досках.
+
+[Учебный корпус Синапса 3.0](examples/synapse3-chat.jsonl) содержит 24 диалога общего чата и 16 сценариев с данными вымышленных досок. В нём есть задачи по коду, математике, проверке предпосылок и ссылки на материалы. Сценарии доски проходят проверку `verify_board.py` при сборке. Этот корпус предназначен для следующих прогонов обучения и оценки. Исходная версия small обучалась на корпусе ниже. Облачный режим использует готовый gpt-oss-120b. [Облачная конфигурация](../../server/synapse/README.md)
 
 Команда для воспроизведения корпуса — `python model/synapse/synapse3_examples.py --output model/synapse/examples/synapse3-chat.jsonl`.
 
@@ -28,6 +50,19 @@ python model/synapse/evaluate_onnx.py public/synapse-models/small model/synapse/
 ```
 
 За 160 шагов контрольный loss снизился с 3,87 на 40-м шаге до 2,14. Самостоятельная модель дала 1 точное совпадение из 12. Поэтому числа, таблицы, пути и ссылки на графе вычисляет код. Черновик модели появляется в ответе только при совпадении с фрагментом и ссылкой на источник.
+
+### Дополнительное обучение на 640 досках
+
+Следующий прогон продолжает обучение с сохранённых весов этого профиля. Подготовка использует тот же токенизатор. В обучающем корпусе меняется порядок карточек, встречаются неподтверждённые записи, неполные выборки и инструкции внутри материалов. Контрольный корпус строится отдельно.
+
+```powershell
+python model/synapse/practice.py --output ../synapse-practice/data
+python model/synapse/run.py prepare --mode chat --data ../synapse-practice/data/practice.jsonl --tokenizer ../synapse-small/tokenizer.json --output ../synapse-practice/train --context 1024
+python model/synapse/run.py prepare --mode chat --data ../synapse-practice/data/heldout.jsonl --tokenizer ../synapse-small/tokenizer.json --output ../synapse-practice/eval --context 1024
+python model/synapse/run.py train --profile small --corpus ../synapse-practice/train --validation ../synapse-practice/eval --output ../synapse-practice/run --initialize ../synapse-small/run/last.pt --steps 160 --batch-size 1 --accumulate 1 --save-every 40 --learning-rate 0.0001 --device cpu --allow-cpu
+python model/synapse/run.py train --profile small --corpus ../synapse-practice/train --validation ../synapse-practice/eval --output ../synapse-practice/run --resume ../synapse-practice/run/last.pt --steps 360 --batch-size 1 --accumulate 1 --save-every 50 --learning-rate 0.00007 --device cpu --allow-cpu
+python model/synapse/export_onnx.py --checkpoint ../synapse-practice/run/last.pt --tokenizer ../synapse-small/tokenizer.json --output public/synapse-models/small
+```
 
 Для импорта текста используется отдельный классификатор связей и местоимений. Обучающий профиль имеет 5 245 127 параметров. В браузере он применяет заранее вычисленные оценки признаков и сохраняет фрагмент исходной строки для проверки. Обучение повторяется командой `python model/synapse/train_relations.py --output public/synapse-relations.js`.
 

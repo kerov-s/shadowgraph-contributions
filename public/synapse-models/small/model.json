@@ -1,6 +1,6 @@
 {
   "profile": "small",
-  "step": 160,
+  "step": 360,
   "precision": "INT4 weight-only",
   "parameters": 100685568,
   "tokenizerSize": 1269,
