@@ -11,3 +11,14 @@ GitHub Pages открывает интерфейс. Запросы общего 
 Модель Cloudflare задаётся через `SYNAPSE_MODEL`. Текущая конфигурация выбирает Qwen 3.8 27B. Бесплатная квота общая для аккаунта. Worker ограничивает частоту запросов и объём текста.
 
 [Документация Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) · [Квоты и стоимость](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+
+## Поиск в интернете
+
+Без Worker Синапс ищет статьи в Wikipedia и библиографические записи в Crossref. Для поиска по широкому индексу сайтов настройте облачный адрес по инструкции выше, затем добавьте ключ Brave Search в секреты Worker.
+
+```powershell
+npx wrangler secret put BRAVE_SEARCH_API_KEY
+npx wrangler deploy
+```
+
+Режим «Интернет» отправляет запрос на `/search` того же Worker. Worker передаёт Brave текст запроса и возвращает до семи результатов. При отсутствии ключа, сбое или исчерпании квоты Синапс переключается на открытые источники. [Настройка ключа Brave Search](https://api-dashboard.search.brave.com/documentation/guides/authentication)

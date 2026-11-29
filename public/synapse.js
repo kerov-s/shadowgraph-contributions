@@ -27,8 +27,10 @@
   const cardRef = node => ({id:node.id,label:node.label||'Карточка'});
   const capped = (items, max=4) => items.slice(0,max);
   const response = (title, text=[], refs=[]) => ({title,text,refs});
-  const ordinalQuestion=/^(?:а\s+)?(?:у|про|для)\s+(первого|первой|второго|второй|третьего|третьей|четвертого|четвертой|пятого|пятой|\d+)(?:-го|-й)?[\s?!.,]*$/u;
+  const ordinalQuestion=/^(?:а\s+)?(?:у|про|для)\s+(первого|первой|второго|второй|третьего|третьей|четвертого|четвертой|пятого|пятой|\d+)(?:-го|-й)?(?:\s+(какой (?:был )?доход|какая (?:была )?зарплата|где работа(?:л[аи]?|ет)))?[\s?!.,]*$/u;
+  const careerYearFollow=/^(?:а\s+)?(?:в|за)\s+((?:19|20)\d{2})(?:\s+год(?:у|а)?)?[\s?!.,]*$/u;
   const hasBoardScope=(question,previous)=>Boolean(previous?.followUp&&ordinalQuestion.test(normalize(question).trim()))
+    ||Boolean(previous?.careerYear&&careerYearFollow.test(normalize(question).trim()))
     ||/(?:^|\s)(?:(?:на|в|по)\s+(?:(?:этой|текущей)\s+)?доске|(?:в|по)\s+(?:(?:этом|текущем)\s+)?проект[еу]|(?:из|в|на|по)\s+(?:этой|выбранной|текущей)\s+карточк[еи]|(?:все|эти|выбранные)\s+карточки|(?:дат[аеуы] рождения|год рождения|день рождения)\s+(?:у\s+)?(?:всех|каждого|каждой|людей)|когда\s+все\s+родились)(?=$|[^\p{L}\p{N}])/iu.test(question);
   function markdownTableAt(lines,start){
     function cells(line=''){
@@ -125,6 +127,93 @@
   }
   const incomeGroup=({currency,unit,tax,interval})=>JSON.stringify([currency,unit,tax,Boolean(interval)]);
   const moneyFormat=minor=>(minor/100).toLocaleString('ru-RU',{maximumFractionDigits:2});
+
+  function appliesInYear(card,year){
+    const label=String(card.label||'');
+    const dated=String(card.finance?.when||'');
+    const interval=normalize(dated||label).match(/\b((?:19|20)\d{2})\s*(?:[-–—]|(?:года?\s+)?по)\s*((?:19|20)\d{2}|н\.\s*в\.|настоящее время)/u);
+    if(interval){
+      const start=Number(interval[1]),end=Number(interval[2])||new Date().getFullYear();
+      return start<=year&&year<=end;
+    }
+    const single=(dated||label).match(/(?:^|[·,:]\s*|\b(?:in|for)\s+|(?:^|\s)(?:в|за)\s+)((?:19|20)\d{2})(?:\s*г(?:\.|од(?:у|а)?)?)?\s*$/iu);
+    return Number(single?.[1])===year;
+  }
+
+  function careerAtYear(question,nodes,byId,pairs,previous,subject,selectedIds,ordinal){
+    const text=normalize(question).trim(),prior=previous?.careerYear;
+    const follow=prior&&text.match(careerYearFollow);
+    const years=[...text.matchAll(/\b(?:19|20)\d{2}\b/gu)];
+    const year=Number(follow?.[1]||(years.length===1&&text.match(/(?:^|\s)(?:в|за)\s+((?:19|20)\d{2})\b/u)?.[1])||(ordinal&&prior?.year));
+    if(!year||/сумм|сложи|итого|сравни|сопостав|сменил|почему|объясни|до\s+\d{4}|после\s+\d{4}/u.test(text))return null;
+    const work=follow?prior.work:/работ|должност|трудоустройств/u.test(text);
+    const income=follow?prior.income:/зарплат|доход|оклад|зарабат/u.test(text);
+    if(!work&&!income)return null;
+    const companyContext=/(?:этой (?:компании|организации)|выбранной (?:компании|организации))/u.test(text);
+    const employer=text.match(/работа(?:л[аи]?|ют|ет)\s+(?:в|на|у)\s+(.+?)\s+(?:в|за)\s+\d{4}/u)?.[1];
+    const organizations=nodes.filter(node=>node.type==='organization'&&node.review!=='error');
+    const employerTerms=value=>words(value).filter(word=>!/^(?:компани|организаци)\p{L}*$/u.test(word))
+      .map(word=>word.length>3?word.replace(/(?:ого|ому|ыми|ими|ом|ем|ый|ий|ой|ая|ое|ые|ую|ей|ы|а|я|у|е|ю|ь)$/u,''):word);
+    const namedOrganization=employer&&!companyContext?organizations.filter(node=>{
+      const expected=employerTerms(node.label),actual=employerTerms(employer);
+      return expected.length&&expected.length===actual.length&&expected.every(term=>actual.includes(term));
+    }):namedCards(question,organizations);
+    const remembered=(follow||ordinal||companyContext)?byId.get(prior?.organizationId):null;
+    const organization=namedOrganization[0]||remembered||(companyContext?organizations.find(node=>selectedIds.includes(node.id)):null);
+    if(namedOrganization.length>1||(companyContext||employer)&&!organization)
+      return response('Уточни организацию',['Выбери карточку компании или напиши её полное название.'],capped(namedOrganization,8).map(cardRef));
+    const people=nodes.filter(node=>node.type==='person'&&node.review!=='error');
+    const named=namedCards(question,people);
+    const target=income&&text.match(/(?:^|\s)у (?!кого(?:\s|$))(.+?)\s+(?:в|за)\s+\d{4}/u)?.[1];
+    const targetTerms=words(target).map(nameStem);
+    const resolved=targetTerms.length?people.filter(person=>{
+      const parts=words(person.label).map(nameStem);
+      return targetTerms.every(word=>parts.includes(word));
+    }):[];
+    if(target&&!subject&&!named.length&&resolved.length!==1)
+      return response('Уточни человека',['Введи имя так, как оно написано на карточке.'],capped(resolved,8).map(cardRef));
+    const personIds=subject?[subject.id]:named.length?named.map(person=>person.id)
+      :target?resolved.map(person=>person.id):follow?prior.personIds:null;
+    const selected=personIds?people.filter(person=>personIds.includes(person.id)):people;
+    function related(card,accept){
+      const found=new Map();
+      for(const edge of pairs.get(card.id)||[]){
+        const other=byId.get(edge.from===card.id?edge.to:edge.from);
+        if(other.id!==card.id&&other.review!=='error'&&edge.review!=='error'&&accept(other,edge))
+          found.set(other.id,other);
+      }
+      return [...found.values()];
+    }
+    const rows=[],rowRefs=[],resultIds=[],refs=new Map();
+    const title=(work&&income?'Работа и доход':work?'Работа':'Доход')+' · '+year;
+    const careerYear={year,work,income,organizationId:organization?.id,personIds};
+    for(const person of selected){
+      const jobs=related(person,card=>card.type==='employment').map(job=>({
+        job,employers:related(job,(card,edge)=>card.type==='organization'&&workplace.test(edge.label))
+      })).filter(({employers})=>!organization||employers.some(employer=>employer.id===organization.id));
+      const datedJobs=work?jobs.filter(({job})=>appliesInYear(job,year)):[];
+      const salaries=income?[
+        ...(!organization?related(person,card=>card.type==='income'):[]),
+        ...jobs.flatMap(({job})=>related(job,card=>card.type==='person').length===1
+          ?related(job,(card,edge)=>card.type==='income'&&/доход|зарплат|оклад/iu.test(edge.label)):[])
+      ].filter(card=>appliesInYear(card,year)):[];
+      if(!datedJobs.length&&!salaries.length)continue;
+      const jobLabels=[...new Set(datedJobs.map(({job,employers})=>[job.label,...employers.map(employer=>employer.label)].join(' · ')))];
+      const incomeLabels=[...new Set(salaries.map(card=>card.label))];
+      rows.push([person.label,...(work?[jobLabels.join('\n')||'—']:[]),...(income?[incomeLabels.join('\n')||'—']:[])]);
+      resultIds.push(person.id);
+      const evidence=[...new Map([person,...datedJobs.flatMap(({job,employers})=>[job,...employers]),...salaries]
+        .map(card=>[card.id,cardRef(card)])).values()];
+      rowRefs.push(evidence);
+      for(const ref of evidence)refs.set(ref.id,ref);
+    }
+    if(!rows.length)return {...response(title,['За этот год нет карточек с явно указанным периодом по запросу.']),careerYear};
+    const notes=[organization?'Организация · '+organization.label+'.':'Учтены карточки с периодом, который включает этот год.'];
+    if(rows.length>40)notes.push('Показаны первые 40 из '+rows.length+' строк.');
+    return {...response(title,notes,capped([...refs.values()],40)),careerYear,
+      followUp:{question:work&&income?'Работа и доход по доске':work?'Работа по доске':'Доход по доске',ids:capped(resultIds,40)},
+      table:{headings:['Человек',...(work?['Работа']:[]),...(income?['Доход']:[])],rows:capped(rows,40),rowRefs:capped(rowRefs,40)}};
+  }
 
   function incomeTotal(cards,people=[],peopleWithIncome=null){
     const groups=new Map(),rows=[],refs=[];
@@ -592,7 +681,7 @@
     const group=[['первого','первой'],['второго','второй'],['третьего','третьей'],['четвертого','четвертой'],['пятого','пятой']];
     const position=/^\d+$/.test(match[1])?Number(match[1])-1:group.findIndex(words=>words.includes(match[1]));
     const subject=byId.get(previous.followUp.ids[position]);
-    return {subject,question:previous.followUp.question,count:previous.followUp.ids.length};
+    return {subject,question:match[2]||previous.followUp.question,count:previous.followUp.ids.length};
   }
 
   function tableReply(question,nodes,pairs,typeName,previous){
@@ -600,7 +689,7 @@
     if(!/^(?:(?:собери|покажи|сделай|составь) (?:это в )?таблиц[уа]|таблица)(?: (?:на|по|в) (?:доске|проект[уе]))?$/u.test(text))return null;
     const previousTable=previous?.table||previous?.followUp?.table;
     if(!hasBoardScope(text)&&previousTable)return {...response(previous.title,previous.table?previous.text:[],previous.refs),table:previousTable,
-      followUp:previous.followUp,ageScope:previous.ageScope,incomeScope:previous.incomeScope,incomePeople:previous.incomePeople};
+      followUp:previous.followUp,ageScope:previous.ageScope,incomeScope:previous.incomeScope,incomePeople:previous.incomePeople,careerYear:previous.careerYear};
     const ids=new Set(previous?.refs?.map(ref=>ref.id)||[]);
     const matching=nodes.filter(node=>ids.has(node.id));
     const source=!hasBoardScope(text)&&matching.length?matching:nodes;
@@ -678,6 +767,8 @@
     const subject=ordinal?.subject||(!namedCards(question,nodes.filter(node=>node.type==='person')).length?focusedPerson:null);
     const births=birthDatesReply(scoped,nodes,byId,pairs,previous,subject);
     if(births)return births;
+    const datedCareer=careerAtYear(scoped,nodes,byId,pairs,previous,subject,selectedIds,ordinal);
+    if(datedCareer)return datedCareer;
     if(detailed&&!ordinal)return null;
     const factual=ageReply(scoped,nodes,byId,pairs,previousAges,subject)
       ||careerReply(scoped,nodes,byId,pairs,previousIncome,{subject,previous})||boardFacts(scoped,nodes,byId,pairs,subject)
@@ -890,7 +981,11 @@
     'ростове-на-дону':'Ростов-на-Дону', 'санкт-петербурге':'Санкт-Петербург'
   };
   const weatherPlace = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}\s,.()'’·-]{1,119}$/u;
-  const weatherDays={сейчас:'current',now:'current',сегодня:'today',today:'today',завтра:'tomorrow',tomorrow:'tomorrow',послезавтра:'afterTomorrow'};
+  const weatherDays={сейчас:'current',now:'current',сегодня:'today',today:'today',завтра:'tomorrow',tomorrow:'tomorrow',послезавтра:'afterTomorrow',
+    'на неделю':'week','на 7 дней':'week','for a week':'week'};
+  const weatherDayIndex={current:0,today:0,tomorrow:1,afterTomorrow:2};
+  const weatherHours={ночью:[0,5],утром:[6,11],днем:[12,17],вечером:[18,23],'по часам':[0,23],почасово:[0,23],hourly:[0,23]};
+  const regionEnding='(?:област[ьи]|край|крае|края|округ[ае]?|район[ае]?|республик[аиоеу])';
   function coordinates(place){
     const match=place.match(/^([+-]?\d{1,3}(?:\.\d+)?)\s*[,;]\s*([+-]?\d{1,3}(?:\.\d+)?)$/u);
     if(!match)return null;
@@ -899,21 +994,28 @@
     return {latitude,longitude,name:latitude+', '+longitude};
   }
   function weatherQuery(question,previous=null){
-    const text=question.normalize('NFKC').trim().replace(/[‐‑–—]/g,'-').replace(/[?!:]+/g,' ').trim();
+    const text=question.normalize('NFKC').trim().replace(/[‐‑–—]/g,'-').replace(/[?!]+/g,' ').trim().replace(/\s+/gu,' ');
     if(hasBoardScope(text)||/в (?:каком |какой )?(?:проекте|карточке|файле)/iu.test(text))return null;
-    const dayPattern=/(?:^|\s)(сейчас|сегодня|послезавтра|завтра|now|today|tomorrow)(?=$|\s)/giu;
-    const dayMatch=[...text.matchAll(dayPattern)].at(-1)?.[1].toLowerCase();
-    const withoutDay=text.replace(dayPattern,' ').trim();
-    const start=withoutDay.match(/^(?:(?:а|какая|какой|покажи|скажи)\s+)*(?:погода|погоду|прогноз\s+погоды|weather(?:\s+forecast)?|forecast)(?=$|\s)/iu);
+    const hourPattern=/(?:^|\s)(?:в|at)\s+((?:[01]?\d|2[0-3])):00(?=$|\s|,)/iu;
+    const preciseHour=text.match(hourPattern)?.[1];
+    const hoursPattern=/(?:^|\s)(по часам|почасово|утром|дн[её]м|вечером|ночью|hourly)(?=$|\s|,)/giu;
+    const hourName=normalize([...text.matchAll(hoursPattern)].at(-1)?.[1]);
+    const hours=preciseHour!==undefined?[Number(preciseHour),Number(preciseHour)]:weatherHours[hourName];
+    const dayPattern=/(?:^|\s)(сейчас|сегодня|послезавтра|завтра|now|today|tomorrow|на неделю|на 7 дней|for a week)(?=$|\s|,)/giu;
+    const dayMatch=normalize([...text.matchAll(dayPattern)].at(-1)?.[1]);
+    const withoutDay=text.replace(hourPattern,' ').replace(hoursPattern,' ').replace(dayPattern,' ').replace(/\s+/gu,' ').trim();
+    const start=withoutDay.match(/^(?:(?:а|какая|какой|покажи|скажи)\s+)*(?:погода|погоду|прогноз\s+погоды|weather(?:\s+forecast)?|forecast)(?=$|[\s:,])/iu);
     const end=withoutDay.match(/(?:^|\s)(?:погода|прогноз\s+погоды|weather(?:\s+forecast)?|forecast)$/iu);
     const explicit=start||end;
     if(!explicit&&!previous)return null;
 
-    const where=(start?withoutDay.slice(start[0].length):end?withoutDay.slice(0,end.index):withoutDay.replace(/^а(?:\s+|$)/iu,'')).trim();
+    const where=(start?withoutDay.slice(start[0].length):end?withoutDay.slice(0,end.index):withoutDay.replace(/^а(?:\s+|$)/iu,'')).replace(/^[\s:,]+|[\s,.]+$/gu,'');
     const prefix=where.match(/^(?:в|во|для|in|for|at)\s+(.+)$/iu);
-    const bare=(prefix?.[1]||where).replace(/^(?:город(?:е)?|хутор(?:е)?|село|селе|деревня|деревне|пос[её]лок|пос[её]лке)\s+/iu,'');
-    const regionSuffix=bare.match(/^(.+?)\s+([\p{L}-]+\s+(?:область|край|республика|округ))$/iu);
-    const [name,...qualifiers]=regionSuffix&&!bare.includes(',')?regionSuffix.slice(1):bare.split(',');
+    const bare=(prefix?.[1]||where).replace(/^(?:город(?:е)?|хутор(?:е)?|село|селе|деревня|деревне|пос[её]лок|пос[её]лке)(?:\s+|$)/iu,'');
+    const regionOnly=previous?.place&&new RegExp('^[\\p{L}-]+\\s+'+regionEnding+'$','iu').test(bare);
+    const regionSuffix=bare.match(new RegExp('^(.+?)\\s+([\\p{L}-]+\\s+'+regionEnding+')$','iu'));
+    const [name,...qualifiers]=regionOnly?[previous.place.split(',')[0],bare]
+      :regionSuffix&&!bare.includes(',')?regionSuffix.slice(1):bare.split(',');
     const alias=normalize(name.trim());
     const glued=alias.match(/^в(.+)$/u)?.[1];
     const key=glued&&Object.hasOwn(weatherPlaces,glued)?glued:alias;
@@ -922,56 +1024,103 @@
       const waitingForPlace=!previous.place&&!stopWords.has(normalize(where.split(/\s/u,1)[0]));
       if(prefix&&stopWords.has(normalize(prefix[1].split(/\s/u,1)[0])))return null;
       if(where&&!coordinates(place)&&(!(prefix||key!==alias||waitingForPlace)||!weatherPlace.test(place)))return null;
-      if(!where&&!dayMatch)return null;
+      if(!where&&!dayMatch&&!hours)return null;
     }
     const day=dayMatch?weatherDays[dayMatch]:previous?.day||'current';
+    const requestedHours=hours||(!explicit&&day!=='week'?previous?.hours:null);
     return {
-      place:place||previous?.place||'', day,
-      location:place?null:previous?.location||null
+      place:place||previous?.place||'', day:requestedHours&&day==='week'?'today':day,
+      location:place?null:previous?.location||null,
+      ...(requestedHours?{hours:requestedHours}:{})
     };
   }
+  function localityVariants(name){
+    const inflected=normalize(name).match(/^(.*[-\s])?([а-я-]{3,}?)(ом|ем|ой|ей|ого|ому|ах|ях|е|у|ю)$/u);
+    if(!inflected)return [];
+    const [,prefix='',stem,ending]=inflected;
+    const endings=/^(?:ом|ем|ого|ому)$/u.test(ending)?['ый','ий','','ный']
+      :/^(?:ой|ей)$/u.test(ending)?['ая','яя','а','я']:['','а','я','о','ь'];
+    return endings.map(suffix=>prefix+stem+suffix);
+  }
+  function regionWords(value){
+    return normalize(value).replace(/[^\p{L}\p{N}\p{M}]+/gu,' ').trim().split(' ')
+      .filter(word=>word&&!/^(?:област[ьи]|край|крае|края|округ[ае]?|район[ае]?|республик[аиоеу]|штат|state|region|province)$/u.test(word))
+      .map(word=>word.replace(/(?<=\p{L}{3})(?:ского|скому|ской|скую|ская|ское|ский)$/u,'ск'));
+  }
+  function inRegion(place,qualifiers){
+    const where=regionWords([place.admin1,place.admin2,place.admin3,place.admin4,place.country,place.country_code].filter(Boolean).join(' '));
+    return qualifiers.every(part=>regionWords(part).every(word=>where.includes(word)));
+  }
+  const labelForPlace=place=>[...new Set([place.name,place.admin2,place.admin1,place.country].filter(Boolean))].join(', ');
   async function weatherReply(query,signal,onStage=()=>{}){
     async function fetchJson(url,params){
       const result=await fetch(url+'?'+new URLSearchParams(params),{signal,credentials:'omit',referrerPolicy:'no-referrer'});
       if(!result.ok)throw Error('Forecast service unavailable');
       return result.json();
     }
-    const labelFor=place=>[...new Set([place.name,place.admin2,place.admin1,place.country].filter(Boolean))].join(', ');
     let city=query.location||coordinates(query.place);
     if(!city){
       if(!weatherPlace.test(query.place))return response('Уточни место',['Укажи населённый пункт и при необходимости страну или регион. Можно ввести широту и долготу через запятую.']);
-      const [name,region]=query.place.split(',').map(part=>part.trim());
-      const find=term=>fetchJson('https://geocoding-api.open-meteo.com/v1/search',{name:region?term+', '+region:term,count:16,language:'ru'});
-      const usable=found=>(found.results||[]).filter(item=>Number.isFinite(item.latitude)&&Number.isFinite(item.longitude)&&(!item.feature_code||/^PPL/.test(item.feature_code)));
+      const [name,...qualifiers]=query.place.split(',').map(part=>part.trim()).filter(Boolean);
+      const find=term=>fetchJson('https://geocoding-api.open-meteo.com/v1/search',{name:term,count:20,language:/\p{Script=Cyrillic}/u.test(name)?'ru':'en'});
+      const usable=found=>(found.results||[]).filter(item=>typeof item.name==='string'&&Number.isFinite(item.latitude)&&Number.isFinite(item.longitude)
+        &&(!item.feature_code||/^PPL/.test(item.feature_code))&&inRegion(item,qualifiers));
       onStage('Ищу населённый пункт в Open-Meteo');
       let places=usable(await find(name));
       const requested=normalize(name);
-      const exact=places.filter(item=>normalize(item.name)===requested);
-      const extended=places.filter(item=>{
+      const matches=places.filter(item=>{
         const value=normalize(item.name);
-        return value.startsWith(requested+'-')||value.startsWith(requested+' ');
+        return value===requested||value.startsWith(requested+'-')||value.startsWith(requested+' ');
       });
-      const stem=name.match(/^([а-яё-]{3,})(?:[еу]|ом|ой|ах|ях)$/iu)?.[1];
-      if(exact.length||extended.length)places=[...exact,...extended].sort((a,b)=>(b.population||0)-(a.population||0));
-      else if(stem){
-        const variants=[stem,stem+'а',stem+'я',stem+'ь',stem+'ы',stem+'и'].map(normalize);
-        const inflected=usable(await find(stem)).filter(item=>variants.includes(normalize(item.name)));
-        if(inflected.length)places=inflected.sort((a,b)=>(b.population||0)-(a.population||0));
+      const variants=localityVariants(name);
+      if(matches.length)places=matches;
+      else if(variants.length){
+        onStage('Проверяю другие формы названия');
+        const alternatives=await Promise.allSettled(variants.map(async term=>usable(await find(term)).filter(item=>normalize(item.name)===term)));
+        signal?.throwIfAborted();
+        places=alternatives.flatMap(result=>result.status==='fulfilled'?result.value:[]);
       }
-      const unique=new Map(places.map(item=>[labelFor(item)+'|'+item.latitude.toFixed(3)+'|'+item.longitude.toFixed(3),item]));
-      places=[...unique.values()];
-      if(!places.length)return response('Место не найдено',['Добавь страну или регион после запятой, попробуй местное написание или введи координаты.']);
-      if(places.length>1&&!region&&!(exact.length&&extended.length)&&places[0].population>=100000&&places[0].population>10*(places[1].population||0))places=places.slice(0,1);
-      if(places.length>1)return {...response('Какое место выбрать?',['Укажи один из вариантов. Если нужного нет, добавь регион или введи координаты.']),
-        weatherOptions:places.slice(0,6).map(location=>({label:labelFor(location),query:{...query,location}}))};
+      if(!places.length&&qualifiers.length)places=usable(await find([name,...qualifiers].join(', ')));
+      const unique=new Map(places.map(item=>[labelForPlace(item)+'|'+item.latitude.toFixed(3)+'|'+item.longitude.toFixed(3),item]));
+      places=[...unique.values()].sort((a,b)=>(b.population||0)-(a.population||0));
+      if(!places.length)return {...response('Место не найдено',['Добавь страну или регион после запятой, попробуй местное написание или введи координаты.']),weatherContext:query};
+      if(places.length>1){
+        const labels=places.map(labelForPlace);
+        return {...response('Какое место выбрать?',['Выбери населённый пункт или напиши регион отдельным сообщением.']),
+          weatherContext:query,weatherOptions:places.slice(0,10).map((location,index)=>{
+            const label=labels[index];
+            return {label:labels.indexOf(label)===labels.lastIndexOf(label)?label:label+' · '+location.latitude.toFixed(3)+', '+location.longitude.toFixed(3),
+              query:{...query,location}};
+          })};
+      }
       city=places[0];
     }
     onStage('Запрашиваю прогноз для выбранного места');
     const forecast=await fetchJson('https://api.open-meteo.com/v1/forecast',{latitude:city.latitude,longitude:city.longitude,
-      current:'temperature_2m,apparent_temperature,wind_speed_10m',daily:'temperature_2m_max,temperature_2m_min,precipitation_probability_max',timezone:'auto',forecast_days:3});
-    const label=labelFor(city);
+      current:'temperature_2m,apparent_temperature,wind_speed_10m',daily:'temperature_2m_max,temperature_2m_min,precipitation_probability_max',timezone:'auto',
+      forecast_days:query.day==='week'?7:3,...(query.hours?{hourly:'temperature_2m,precipitation_probability,wind_speed_10m'}:{})});
+    const label=labelForPlace(city);
     const temp=value=>Number.isFinite(value)?value.toLocaleString('ru-RU')+' °C':'—';
     const daily=forecast.daily,current=forecast.current;
+    const title='Погода · '+label;
+    const context={weatherSource:true,weatherContext:{...query,location:city}};
+    const percent=value=>Number.isFinite(value)?value+' %':'—';
+    const wind=value=>Number.isFinite(value)?value.toLocaleString('ru-RU')+' км/ч':'—';
+    const localDate=iso=>iso.split('-').reverse().join('.');
+    if(query.hours||query.day==='week'){
+      const [from,to]=query.hours||[];
+      const day=daily?.time?.[weatherDayIndex[query.day]];
+      const rows=query.hours?(forecast.hourly?.time||[]).flatMap((iso,i)=>{
+        const [date,time]=iso.split('T');
+        const hour=Number(time?.slice(0,2));
+        if(date!==day||hour<from||hour>to||!Number.isFinite(forecast.hourly.temperature_2m?.[i]))return [];
+        return [[time,temp(forecast.hourly.temperature_2m[i]),percent(forecast.hourly.precipitation_probability?.[i]),wind(forecast.hourly.wind_speed_10m?.[i])]];
+      }):(daily?.time||[]).flatMap((iso,i)=>Number.isFinite(daily.temperature_2m_max?.[i])
+        ?[[localDate(iso),temp(daily.temperature_2m_min?.[i]),temp(daily.temperature_2m_max[i]),percent(daily.precipitation_probability_max?.[i])]]:[]);
+      if(!rows.length)throw Error('Missing forecast data');
+      return {...response(title,[query.hours?'Прогноз на '+localDate(day)+', местное время.':'Прогноз на ближайшие '+rows.length+' дней.']),...context,
+        table:{headings:query.hours?['Час','Температура','Вероятность осадков','Ветер']:['Дата','Мин.','Макс.','Вероятность осадков'],rows}};
+    }
     const index={today:0,tomorrow:1,afterTomorrow:2}[query.day];
     const dayLabel=['Сегодня','Завтра','Послезавтра'][index];
     const rows=dayLabel
@@ -981,7 +1130,7 @@
         ...(Number.isFinite(current?.wind_speed_10m)?['Ветер — '+current.wind_speed_10m.toLocaleString('ru-RU')+' км/ч.']:[]),
         ...(current?.time?['По местному времени на '+current.time.replace('T',' в ')+'.']:[])];
     if(!Number.isFinite(dayLabel?daily?.temperature_2m_max?.[index]:current?.temperature_2m))throw Error('Missing forecast data');
-    return {...response('Погода · '+label,rows),weatherSource:true,weatherContext:{...query,location:city}};
+    return {...response(title,rows),...context};
   }
 
   async function readChat(result,onText){
@@ -1029,6 +1178,79 @@
     return answer.slice(0,code?10000:4200);
   }
 
+  function webQuery(question,enabled=false,previous=''){
+    const text=String(question).trim();
+    const explicit=text.match(/^(?:\/web(?=$|\s)|(?:найди|поищи|посмотри|проверь|погугли|ищи)\s+(?:(?:это|информацию)\s+)?(?:в интернете|в сети|на сайтах)(?=$|[:\s?!.,])|(?:search|look up)\s+(?:the web|online)(?=$|[:\s?!.,]))[\s:,.!?—-]*/iu);
+    if(!explicit&&!enabled)return null;
+    const tail=text.slice(explicit?.[0].length||0).replace(/[?!]+$/u,'').trim();
+    const query=explicit?tail.replace(/^(?:о|об|про|about)\s+/iu,''):tail;
+    const year=query.match(/^(?:а\s+)?(?:за|в|по|in|for)\s+((?:19|20)\d{2})(?:\s+год(?:у|а)?)?$/iu)?.[1];
+    if(year&&previous)return (previous.replace(/\b(?:19|20)\d{2}\b/gu,'').trim()+' '+year).trim().slice(0,600);
+    return query.slice(0,600);
+  }
+
+  async function webReply(query,signal,onStage=()=>{},cloudChat=''){
+    if(!query.trim())return response('Что найти в интернете?',['Введи тему или вопрос. Например, «Почему бывает северное сияние?»']);
+    const siteSearch=new URL('https://duckduckgo.com/');
+    siteSearch.searchParams.set('q',query);
+    const withSearchLink=(answer,sources=[])=>({...answer,webSources:sources,webSearchUrl:siteSearch.href});
+    const options={signal,credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'};
+    async function get(url,init={}){
+      const result=await fetch(url,{...options,...init});
+      if(!result.ok)throw Error('Search service unavailable');
+      return result.json();
+    }
+    const clean=(value,limit)=>typeof value==='string'?value.replace(/\s+/gu,' ').trim().slice(0,limit):'';
+    const source=(title,url,excerpt)=>{
+      try{
+        const link=new URL(url);
+        if(link.protocol!=='https:'||link.username||link.password||!clean(title,180))return null;
+        return {title:clean(title,180),url:link.href,excerpt:clean(excerpt,540)};
+      }catch{return null}
+    };
+    const unique=sources=>[...new Map(sources.filter(Boolean).map(result=>[result.url,result])).values()].slice(0,7);
+    if(cloudChat){
+      onStage('Ищу страницы в Brave Search');
+      try{
+        const endpoint=new URL('/search',cloudChat);
+        const timeout=AbortSignal.timeout(8500);
+        const result=await get(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query}),
+          signal:signal?AbortSignal.any([signal,timeout]):timeout});
+        const sources=unique(result.results.map(item=>source(item.title,item.url,item.excerpt)));
+        if(sources.length)return withSearchLink(response('Результаты из интернета',['Найденные страницы и выдержки из Brave Search.']),sources);
+      }catch(error){if(signal?.aborted)throw error}
+    }
+    const scholarly=/исследован|научн|публикаци|peer[ -]review|scientific|papers|studies|crossref|\bdoi\b/iu.test(query);
+    const language=/\p{Script=Cyrillic}/u.test(query)?'ru':'en';
+    const wikiTopic=query.replace(/^(?:что такое|кто так(?:ой|ая|ие)|(?:как|почему|зачем)\s+(?:работает|возникает|бывает|происходит)|what (?:is|are)|who (?:is|was))\s+/iu,'');
+    const wiki=new URL('https://'+language+'.wikipedia.org/w/api.php');
+    wiki.search=new URLSearchParams({action:'query',generator:'search',gsrsearch:wikiTopic,gsrlimit:scholarly?'3':'5',
+      prop:'extracts|info',inprop:'url',exintro:'1',explaintext:'1',exchars:'500',exlimit:scholarly?'3':'5',format:'json',formatversion:'2',origin:'*'});
+    onStage(scholarly?'Ищу статьи в Wikipedia и Crossref':'Ищу статьи в Wikipedia');
+    const requests=[get(wiki,{headers:{'Api-User-Agent':'SHADOWGRAPH (https://github.com/shadowgraph-ux/shadowgraph)'}}).then(result=>{
+      if(result.error)throw Error('Wikipedia search unavailable');
+      return (result.query?.pages||[]).sort((a,b)=>a.index-b.index).map(item=>source(item.title,item.fullurl,item.extract));
+    })];
+    if(scholarly){
+      const crossref=new URL('https://api.crossref.org/v1/works');
+      const topic=query.replace(/^(?:найди|покажи|подбери)\s+/iu,'')
+        .replace(/^(?:(?:научные\s+)?(?:исследования|публикации|статьи)|(?:research\s+)?(?:papers|studies))\s+(?:по теме|о|об|по|on|about)\s+/iu,'');
+      crossref.search=new URLSearchParams({'query.bibliographic':topic,rows:'4',select:'DOI,title,container-title,published'});
+      requests.push(get(crossref).then(result=>result.message.items.map(item=>{
+        const publication=[item['container-title']?.[0],item.published?.['date-parts']?.[0]?.[0]].filter(Boolean).join(' · ');
+        const doi=clean(item.DOI,250);
+        return /^10\.\d{4,}\/.+/u.test(doi)?source(item.title?.[0],'https://doi.org/'+encodeURI(doi),'Crossref'+(publication?' · '+publication:'')):null;
+      })));
+    }
+    const results=await Promise.allSettled(requests);
+    signal?.throwIfAborted();
+    const sources=unique(results.flatMap(result=>result.status==='fulfilled'?result.value:[]));
+    if(sources.length)return withSearchLink(response('Материалы по запросу',['Открой заголовок, чтобы посмотреть подробности в источнике.']),sources);
+    return withSearchLink(results.every(result=>result.status==='rejected')
+      ?response('Поиск временно недоступен',['Повтори запрос через несколько секунд или открой его в поисковике.'])
+      :response('Ничего не найдено',['Попробуй назвать тему короче или открой запрос в поисковике.']));
+  }
+
   async function cloudReply(endpoint,question,history,signal){
     const result=await fetch(endpoint,{method:'POST',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal,
       headers:{'Content-Type':'application/json'},body:JSON.stringify({question,history})});
@@ -1039,7 +1261,7 @@
     return answer.slice(0,6000);
   }
 
-  const api={features,classify,quickReply,summarize,hasBoardScope,boardContext,boardSearch,isCodeQuestion,markdownTableAt,serializeTable,weatherQuery,weatherReply,generalReply,cloudReply};
+  const api={features,classify,quickReply,summarize,hasBoardScope,boardContext,boardSearch,isCodeQuestion,markdownTableAt,serializeTable,weatherQuery,weatherReply,webQuery,webReply,generalReply,cloudReply};
   if(typeof module==='object'&&module.exports)module.exports=api;
   else window.ShadowSynapse=api;
 })();
