@@ -39,8 +39,9 @@ class PackedCorpus:
 
 
 def training_loss(model, tokens, targets):
-    logits, _ = model(tokens)
-    return F.cross_entropy(logits.flatten(0, 1), targets.flatten(), ignore_index=-100)
+    supervised = targets != -100
+    logits, _ = model(tokens, logits_mask=supervised)
+    return F.cross_entropy(logits, targets[supervised])
 
 
 def choose_device(requested):
@@ -82,6 +83,8 @@ def validation_loss(model, corpus, device, bf16):
 
 
 def train(args):
+    if args.profile == "120b":
+        raise ValueError("Use train_distributed.py with torchrun for the 120b profile.")
     config = PROFILES[args.profile]
     device = choose_device(args.device)
     if config.layers > 2 and device.type == "cpu" and not args.allow_cpu:

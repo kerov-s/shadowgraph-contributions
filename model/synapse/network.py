@@ -29,10 +29,19 @@ class Config:
 
 
 PROFILES = {
+    "120b": Config(65536, 12288, 80, 96, 8, 31552, 2048),
     "1b": Config(32768, 1536, 24, 24, 4, 7424, 2048),
     "small": Config(16384, 768, 14, 12, 4, 2048, 1024),
     "tiny": Config(768, 96, 2, 4, 2, 256, 128),
 }
+
+
+def parameter_count(config):
+    width = config.width
+    kv_width = config.kv_heads * config.head_width
+    attention = 2 * width * (width + kv_width)
+    feedforward = 3 * width * config.feedforward
+    return width * (config.vocabulary + 1) + config.layers * (attention + feedforward + 2 * width)
 
 
 def rotary(x, cos, sin):
@@ -98,8 +107,11 @@ class Synapse(nn.Module):
         self.blocks = nn.ModuleList(Block(config) for _ in range(config.layers))
         self.norm = nn.RMSNorm(config.width, eps=1e-5)
         self.gradient_checkpointing = False
+        self.reset_parameters()
+
+    def reset_parameters(self):
         self.apply(self._initialize)
-        residual_std = 0.02 / (2 * config.layers) ** 0.5
+        residual_std = 0.02 / (2 * self.config.layers) ** 0.5
         for block in self.blocks:
             nn.init.normal_(block.down.weight, std=residual_std)
             nn.init.normal_(block.attention.output.weight, std=residual_std)
@@ -108,8 +120,10 @@ class Synapse(nn.Module):
     def _initialize(module):
         if isinstance(module, (nn.Linear, nn.Embedding)):
             nn.init.normal_(module.weight, std=0.02)
+        elif isinstance(module, nn.RMSNorm):
+            nn.init.ones_(module.weight)
 
-    def forward(self, tokens, *, cache=None, use_cache=False, last_only=False):
+    def forward(self, tokens, *, cache=None, use_cache=False, last_only=False, logits_mask=None):
         length = tokens.size(1)
         start = cache[0][0].size(2) if cache is not None else 0
         if not length or start + length > self.config.context:
@@ -134,4 +148,6 @@ class Synapse(nn.Module):
                 next_cache.append(state)
         if last_only:
             x = x[:, -1:]
+        if logits_mask is not None:
+            x = x[logits_mask]
         return F.linear(self.norm(x), self.embedding.weight), next_cache if use_cache else None
