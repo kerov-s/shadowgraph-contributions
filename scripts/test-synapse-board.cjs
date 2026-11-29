@@ -71,4 +71,45 @@ assert.equal(synapse.boardContext('Что в группе снабжения?',n
 assert.equal(synapse.boardContext('А что о ней ещё известно?',project,{previous:{focusId:'a'}}).records[0].id,'a');
 assert.match(synapse.boardSearch(synapse.boardContext('Какой марки термоплан?',project)).title,/не найдено/u);
 assert.match(synapse.quickReply('Как связать эти карточки?').text.join(' '),/Связать два узла/u);
+assert.match(synapse.quickReply('67').title,/Число 67/u);
+assert.equal(synapse.quickReply('67',{allowNumber:false}),null);
+assert.match(synapse.quickReply('какие планы на сегодня?').text.join(' '),/проверить спорные связи/u);
+const birthdays={
+  nodes:[
+    {id:'a',type:'person',label:'Анна Примерова',detail:'Место рождения: Учебный город\nДата рождения: 2000-02-29'},
+    {id:'b',type:'person',label:'Борис Тестов',profileFacts:[{name:'Год рождения',value:'1994'}]},
+    {id:'c',type:'person',label:'Вера Учебная'},
+    {id:'d',type:'person',label:'Илья Примеров'},
+    {id:'place',type:'profilefact',label:'Место рождения: Учебный город'},
+    {id:'duplicate',type:'date',label:'29.02.2000'},
+    {id:'unrelated',type:'date',label:'05.05.2021'},
+    {id:'invalid',type:'date',label:'31.02.2000'},
+    {id:'old',type:'date',label:'01.12.1998'},
+    {id:'different',type:'profilefact',label:'Дата рождения: 1998-12-02'}
+  ],
+  edges:[
+    {from:'a',to:'place',label:'место рождения'},
+    {from:'a',to:'duplicate',label:'дата рождения указана в досье'},
+    {from:'a',to:'invalid',label:'дата рождения'},
+    {from:'b',to:'unrelated',label:'событие'},
+    {from:'d',to:'old',label:'дата рождения в записи'},
+    {from:'d',to:'different',label:'сведение из поля'},
+  ],files:[]
+};
+const birthAsk=(q,previous)=>synapse.summarize(q,birthdays,model,String,null,null,previous);
+const dates=birthAsk('дата рождения всех');
+assert.equal(synapse.hasBoardScope('дата рождения всех'),true);
+assert.equal(dates.title,'Даты рождения по карточкам');
+assert.deepEqual(dates.table.rows,[
+  ['Анна Примерова','29.02.2000','Указана дата'],
+  ['Борис Тестов','1994','Указан год'],
+  ['Вера Учебная','—','Нет записи'],
+  ['Илья Примеров','01.12.1998 · 02.12.1998','Расходятся']
+]);
+assert.deepEqual(birthAsk('когда все родились?').table,dates.table);
+assert.deepEqual(birthAsk('а у второго?',dates).table.rows,[dates.table.rows[1]]);
+assert.deepEqual(birthAsk('Кто родился 29.02.2000?').table.rows,[dates.table.rows[0]]);
+assert.deepEqual(birthAsk('Кто родился в 1994?').table.rows,[dates.table.rows[1]]);
+assert.match(birthAsk('где родилась Анна Примерова?').text.join(' '),/Учебный город/u);
+assert.match(birthAsk('Кто родился 30.02.2000?').text.join(' '),/Проверь дату/u);
 console.log('PASS — exact calculations, context, graph counts, source excerpts and follow-up tables');
