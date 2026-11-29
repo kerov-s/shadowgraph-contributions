@@ -72,6 +72,21 @@ async function main() {
     assert.equal(search.status, 200);
     assert.equal(search.headers.get('Access-Control-Allow-Origin'), origin);
     assert.deepEqual(await search.json(), { results: [{ title: 'Aurora', url: 'https://example.com/aurora', excerpt: 'Source excerpt' }] });
+    const history = Array.from({ length: 8 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: String(i) }));
+    const chat = body => new Request('https://synapse.example/chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, 'CF-Connecting-IP': '192.0.2.1' },
+      body: JSON.stringify(body)
+    });
+    const chatEnv = {...env,SYNAPSE_LIMIT:{limit:async()=>({success:true})},AI:{run:async (model,options)=>{
+      assert.equal(model,'@cf/openai/gpt-oss-120b');
+      assert.equal(options.messages.length,10);
+      assert.match(options.messages[0].content,/Синапс 3\.0/u);
+      return {choices:[{message:{content:'<think>Скрытый текст</think>Готовый ответ.',reasoning_content:'Закрытый этап'}}]};
+    }}};
+    const reply=await worker.fetch(chat({question:'Сравни структуры данных',history}),chatEnv);
+    assert.equal(reply.status,200);
+    assert.deepEqual(await reply.json(),{answer:'Готовый ответ.',model:'gpt-oss-120b'});
+    assert.equal((await worker.fetch(chat({question:'Вопрос',history,board:{}}),chatEnv)).status,400);
   } finally {
     globalThis.fetch = originalFetch;
   }

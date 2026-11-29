@@ -97,6 +97,12 @@ assert.match(synapse.quickReply('Как связать эти карточки?'
 assert.match(synapse.quickReply('67').title,/Число 67/u);
 assert.equal(synapse.quickReply('67',{allowNumber:false}),null);
 assert.match(synapse.quickReply('какие планы на сегодня?').text.join(' '),/проверить спорные связи/u);
+assert.equal(synapse.quickReply('какая ты модель').title,'Синапс 3.0');
+assert.match(synapse.quickReply('Сколько будет (18 + 7) × 4?').text[0],/=\s*100$/u);
+assert.match(synapse.quickReply('вычисли 8 - 4 - 2').text[0],/=\s*2$/u);
+assert.match(synapse.quickReply('посчитай 1,5 * 2').text[0],/=\s*3$/u);
+assert.equal(synapse.quickReply('17 / 0').title,'Деление на ноль');
+assert.equal(synapse.quickReply('2 + alert(1)'),null);
 const birthdays={
   nodes:[
     {id:'a',type:'person',label:'Анна Примерова',detail:'Место рождения: Учебный город\nДата рождения: 2000-02-29'},

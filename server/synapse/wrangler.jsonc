@@ -8,7 +8,7 @@
   "ai": { "binding": "AI" },
   "ratelimits": [{ "name": "SYNAPSE_LIMIT", "namespace_id": "7590", "simple": { "limit": 4, "period": 60 } }],
   "vars": {
-    "SYNAPSE_MODEL": "@cf/qwen/qwen3.8-27b",
+    "SYNAPSE_MODEL": "@cf/openai/gpt-oss-120b",
     "SYNAPSE_ALLOWED_ORIGINS": "https://shadowgraph-ux.github.io"
   }
 }
