@@ -52,6 +52,13 @@ def choose_device(requested):
     return torch.device(requested)
 
 
+def learning_rate_factor(step, total, warmup):
+    if step <= warmup:
+        return step / warmup
+    progress = (step - warmup) / (total - warmup)
+    return 0.05 + 0.95 * (1 + math.cos(math.pi * progress)) / 2
+
+
 def checkpoint_read(path):
     contents = torch.load(path, map_location="cpu", weights_only=True)
     if contents.get("version") != 1:
@@ -112,14 +119,17 @@ def train(args):
         raise ValueError("Use --initialize to start a different training stage")
     if args.steps <= completed:
         raise ValueError(f"Set --steps larger than the saved step ({completed})")
-    if args.profile == "1b" and corpus.meta["mode"] == "chat" and not old:
+    if args.profile in ("1b", "300m") and corpus.meta["mode"] == "chat" and not old:
         raise ValueError("Initialize chat training from a pretrained checkpoint")
+    if not 0 <= args.warmup < 1:
+        raise ValueError("Warmup must be between 0 and 1")
 
     bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
     with torch.device(device):
         model = Synapse(config)
     model.gradient_checkpointing = device.type == "cuda" and not args.no_checkpointing
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, betas=(0.9, 0.95))
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, betas=(0.9, 0.95),
+                                  weight_decay=args.weight_decay, foreach=False)
     if old:
         model.load_state_dict(old["model"])
     if args.resume:
@@ -127,9 +137,18 @@ def train(args):
         random.set_state(old["random"])
         for group in optimizer.param_groups:
             group["lr"] = args.learning_rate
+            group["weight_decay"] = args.weight_decay
     del old
 
+    warmup = min(args.steps, max(1, round(args.steps * args.warmup))) if args.warmup else None
+    if validation and args.measure_initial:
+        print(f"Initial validation loss {validation_loss(model, validation, device, bf16):.4f}", flush=True)
+
     for index in range(completed, args.steps):
+        if warmup is not None:
+            factor = learning_rate_factor(index + 1, args.steps, warmup)
+            for group in optimizer.param_groups:
+                group["lr"] = args.learning_rate * factor
         optimizer.zero_grad(set_to_none=True)
         running = 0.0
         for _ in range(args.accumulate):
@@ -247,6 +266,10 @@ def main():
     training.add_argument("--accumulate", type=positive, default=8)
     training.add_argument("--save-every", type=positive, default=1000)
     training.add_argument("--learning-rate", type=decimal, default=0.0003)
+    training.add_argument("--warmup", type=decimal, default=0)
+    training.add_argument("--weight-decay", type=decimal, default=0.01)
+    training.add_argument("--threads", type=positive)
+    training.add_argument("--measure-initial", action="store_true")
     training.add_argument("--seed", type=int, default=42)
     training.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     training.add_argument("--allow-cpu", action="store_true")
@@ -275,6 +298,8 @@ def main():
         elif args.command == "prepare":
             prepare(args.data, args.tokenizer, args.output, args.context, args.mode)
         elif args.command == "train":
+            if args.threads:
+                torch.set_num_threads(args.threads)
             train(args)
         else:
             chat(args)

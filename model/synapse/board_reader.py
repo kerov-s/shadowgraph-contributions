@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import random
+import re
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -12,11 +13,12 @@ import torch
 from torch.nn import functional as F
 
 from corpus import BOS, END, load_tokenizer, plain_text, read_jsonl, tokenize, tokenizer_hash
-from network import Config, Synapse, parameter_count
-from run import checkpoint_read, checkpoint_save, decimal, positive
+from network import PROFILES, Config, Synapse, parameter_count
+from reader_phrases import training_questions
+from run import checkpoint_read, checkpoint_save, decimal, learning_rate_factor, positive
 
 
-CONFIG = Config(16384, 768, 30, 12, 4, 3456, 1024)
+CONFIG = PROFILES["300m"]
 TASKS = {
     "company": (
         "Где сейчас трудится {name}?", "Укажи работодателя {name}.", "Как называется фирма, где занят {name}?",
@@ -99,6 +101,10 @@ def augmented_phrases():
             for label, phrases in TASKS.items()}
 
 
+def small_layer_map(layers, small_layers):
+    return {index * layers // small_layers: index for index in range(small_layers)}
+
+
 def expand_small(state):
     before = Config(**state["config"])
     if before.width != CONFIG.width or before.vocabulary != CONFIG.vocabulary or before.layers >= CONFIG.layers:
@@ -108,7 +114,7 @@ def expand_small(state):
     with torch.no_grad():
         model.embedding.weight.copy_(weights["embedding.weight"])
         model.norm.weight.copy_(weights["norm.weight"])
-        source_layers = {index * CONFIG.layers // before.layers: index for index in range(before.layers)}
+        source_layers = small_layer_map(CONFIG.layers, before.layers)
         for index, block in enumerate(model.blocks):
             block.down.weight.zero_()
             if index not in source_layers:
@@ -175,6 +181,19 @@ def decision_tokens(tokenizer):
     return torch.tensor([value[0] for value in ids])
 
 
+def reader_optimizer(model, learning_rate, weight_decay):
+    inherited = set(small_layer_map(model.config.layers, PROFILES["small"].layers))
+    base = [*model.embedding.parameters(), *model.norm.parameters()]
+    added = []
+    for index, block in enumerate(model.blocks):
+        group = base if index in inherited else added
+        group.extend(block.parameters())
+    return torch.optim.AdamW(
+        [{"params": base, "lr": learning_rate * 0.2}, {"params": added, "lr": learning_rate}],
+        betas=(0.9, 0.95), weight_decay=weight_decay, foreach=False,
+    )
+
+
 def train(args):
     tokenizer = load_tokenizer(args.tokenizer)
     fingerprint = tokenizer_hash(args.tokenizer)
@@ -182,19 +201,26 @@ def train(args):
     output_ids = decision_tokens(tokenizer)
     validation = examples(tokenizer, VALIDATION, VALIDATION_NAMES)
     train_rows = examples(tokenizer, augmented_phrases() if args.augment else TASKS, NAMES)
-    overlap = {tuple(ids) for ids, _ in validation}
-    train_rows = [(ids, label) for ids, label in train_rows if tuple(ids) not in overlap]
-    text_rows = []
+    if args.varied:
+        for task, questions in training_questions():
+            train_rows.extend((encode(tokenizer, question), tuple(TASKS).index(task)) for question in questions)
+    text_count = 0
     if args.texts:
         for row, where in read_jsonl([args.texts]):
             task = row.get("task")
             if task not in TASKS:
                 raise ValueError(f"{where}: unknown task")
-            ids = encode(tokenizer, plain_text(row, where))
-            if tuple(ids) not in overlap:
-                text_rows.append((ids, tuple(TASKS).index(task)))
-        if not text_rows:
+            train_rows.append((encode(tokenizer, plain_text(row, where)), tuple(TASKS).index(task)))
+            text_count += 1
+        if not text_count:
             raise ValueError("The text corpus is empty")
+    overlap = {tuple(ids) for ids, _ in validation}
+    buckets = [dict() for _ in TASKS]
+    for ids, label in train_rows:
+        if tuple(ids) not in overlap:
+            buckets[label][tuple(ids)] = (ids, label)
+    pools = [list(bucket.values()) for bucket in buckets]
+
     state = checkpoint_read(args.initialize)
     if state["tokenizer_sha256"] != fingerprint:
         raise ValueError("Tokenizer does not match the source checkpoint")
@@ -209,71 +235,160 @@ def train(args):
     else:
         model = expand_small(state)
     del state
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, betas=(0.9, 0.95), foreach=False)
+    optimizer = reader_optimizer(model, args.learning_rate, args.weight_decay)
+    peak_rates = [group["lr"] for group in optimizer.param_groups]
+    warmup = min(args.steps, max(1, round(args.steps * args.warmup)))
     rng = random.Random(730)
+    classes = list(range(len(pools)))
+    examples_seen = 0
+
+    def balanced_row():
+        nonlocal examples_seen
+        if examples_seen % len(classes) == 0:
+            rng.shuffle(classes)
+        label = classes[examples_seen % len(classes)]
+        examples_seen += 1
+        return rng.choice(pools[label])
+
+    def save(name, step):
+        checkpoint_save(directory / name, {
+            "version": 1, "config": asdict(CONFIG), "model": model.state_dict(),
+            "step": step, "tokenizer_sha256": fingerprint, "tasks": list(TASKS),
+        })
+
     directory = args.output
     directory.mkdir(parents=True, exist_ok=True)
-    best_path = directory / "best.pt"
     history_path = directory / "training.json"
-    if best_path.exists() or history_path.exists():
+    if any((directory / name).exists() for name in ("initial.pt", "best.pt", "last.pt", "training.json")):
         raise FileExistsError("Choose a new output directory")
     start = time.perf_counter()
     history = [{"step": 0, **validate(model, output_ids, validation)}]
-    checkpoint_save(directory / "initial.pt", {"version": 1, "config": asdict(CONFIG),
-                                               "model": model.state_dict(), "step": 0,
-                                               "tokenizer_sha256": fingerprint, "tasks": list(TASKS)})
+    save("initial.pt", 0)
     print(json.dumps(history[-1]), flush=True)
     best = (-1, float("-inf"))
+    best_step = 0
+
     for step in range(1, args.steps + 1):
         optimizer.zero_grad(set_to_none=True)
-        rows = ([rng.choice(text_rows if rng.random() < .35 else train_rows) for _ in range(args.batch_size)]
-                if text_rows else rng.choices(train_rows, k=args.batch_size))
-        tokens, positions, labels = batch(rows)
-        loss = F.cross_entropy(logits(model, output_ids, tokens, positions), labels)
-        if not math.isfinite(loss.item()):
-            raise ValueError("Training loss is not finite")
-        loss.backward()
+        factor = learning_rate_factor(step, args.steps, warmup)
+        for group, peak in zip(optimizer.param_groups, peak_rates):
+            group["lr"] = peak * factor
+        for _ in range(args.accumulate):
+            tokens, positions, targets = batch([balanced_row() for _ in range(args.batch_size)])
+            loss = F.cross_entropy(logits(model, output_ids, tokens, positions), targets,
+                                   label_smoothing=args.label_smoothing)
+            if not math.isfinite(loss.item()):
+                raise ValueError("Training loss is not finite")
+            (loss / args.accumulate).backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
         optimizer.step()
         if step % args.evaluate_every == 0 or step == args.steps:
             scores = validate(model, output_ids, validation)
-            history.append({"step": step, **scores})
+            history.append({"step": step, **scores, "lr": optimizer.param_groups[-1]["lr"]})
             print(json.dumps(history[-1]), flush=True)
             rank = (scores["correct"], -scores["loss"])
             if rank > best:
                 best = rank
-                checkpoint_save(best_path, {
-                    "version": 1, "config": asdict(CONFIG), "model": model.state_dict(), "step": step,
-                    "tokenizer_sha256": fingerprint, "tasks": list(TASKS),
-                })
+                best_step = step
+                save("best.pt", step)
             if step == args.steps:
-                checkpoint_save(directory / "last.pt", {
-                    "version": 1, "config": asdict(CONFIG), "model": model.state_dict(), "step": step,
-                    "tokenizer_sha256": fingerprint, "tasks": list(TASKS),
-                })
+                save("last.pt", step)
             history_path.write_text(json.dumps({
-                "parameters": parameter_count(CONFIG), "trainingExamples": len(train_rows),
-                "trainingTexts": len(text_rows),
-                "seconds": round(time.perf_counter() - start, 1), "parentStep": parent_step, "history": history,
+                "parameters": parameter_count(CONFIG), "trainingExamples": sum(map(len, pools)),
+                "examplesByIntent": dict(zip(TASKS, map(len, pools))), "trainingTexts": text_count,
+                "seconds": round(time.perf_counter() - start, 1), "parentStep": parent_step,
+                "bestStep": best_step, "effectiveBatch": args.batch_size * args.accumulate,
+                "examplesSeen": examples_seen, "warmupSteps": warmup, "weightDecay": args.weight_decay,
+                "labelSmoothing": args.label_smoothing, "history": history,
             }, indent=2) + "\n", encoding="utf-8")
+
+
+NAME_WORD = re.compile(r"[^\W\d_]+")
+NAME_ENDING = re.compile(r"(?:иями|ьями|ами|ями|ием|ьев|ьям|ьях|ого|ому|ыми|ими|иею|ией|"
+                         r"овичем|евичем|овичу|евичу|овича|евича|овиче|евиче)$")
+NAME_INFLECTION = re.compile(r"(?:ий|ия|ию|ой|ей|ом|ем|ым|им|а|я|у|ю|ы|и|е)$")
+
+
+def name_words(text):
+    return NAME_WORD.findall(str(text or "").casefold().replace("ё", "е"))
+
+
+def name_stem(word):
+    patronymic = re.fullmatch(r"(.+(?:ович|евич|евичн|овн|евн|ичн))(?:ем|ой|у|а|е|ы)?", word)
+    if patronymic:
+        return patronymic[1]
+    shortened = NAME_ENDING.sub("", word)
+    if shortened == word:
+        shortened = NAME_INFLECTION.sub("", word)
+    return shortened if len(shortened) >= 3 else word
+
+
+def named_people(cards, question):
+    words = name_words(question)
+    stems = [name_stem(word) for word in words]
+    matches = {}
+    for card in cards:
+        if card.get("type") != "person":
+            continue
+        name = name_words(card.get("label"))
+        if len(name) < 2:
+            continue
+        expected = [name_stem(word) for word in name]
+        for start in range(len(words) - len(name) + 1):
+            stop = start + len(name)
+            if stems[start:stop] != expected:
+                continue
+            score = (len(name), sum(left == right for left, right in zip(words[start:stop], name)))
+            key = (start, stop)
+            best, people = matches.get(key, (None, []))
+            if best is None or score > best:
+                matches[key] = (score, [card["id"]])
+            elif score == best:
+                people.append(card["id"])
+    return {person for (start, stop), (_, people) in matches.items()
+            if not any(left <= start and stop <= right and (left, right) != (start, stop)
+                       for left, right in matches)
+            for person in people}
 
 
 def answer_from_board(intent, context):
     missing = ("В просмотренных материалах не найдено." if context.get("sampledFiles")
                else "В материалах доски этих сведений нет.")
+    board_cards = context.get("cards", [])
     if intent == "missing":
-        return missing
-    cards = [card for card in context.get("cards", []) if card.get("type") == CARD_TYPE[intent]]
+        question = " ".join(name_words(context.get("question")))
+        other_types = {
+            "address": r"\b(?:адрес|прописк)\w*\b",
+            "phone": r"\b(?:телефон|контактный номер)\w*\b",
+            "birthplace": r"\b(?:место|город) рождения\b|\bгде родил\w+\b",
+            "inn": r"\bинн\b",
+            "passport": r"\bпаспорт\w*\b",
+            "contract": r"\bдоговор\w*\b",
+        }
+        requested = {kind for kind, pattern in other_types.items() if re.search(pattern, question)}
+        cards = [card for card in board_cards if card.get("type") in requested]
+    else:
+        cards = [card for card in board_cards if card.get("type") == CARD_TYPE[intent]]
     if not cards:
         return missing
-    if len(cards) > 1:
-        people = [card["id"] for card in context["cards"] if card.get("type") == "person"
-                  and card.get("label", "").casefold() in context["question"].casefold()]
-        linked = {link["to"] for link in context.get("links", []) if link.get("from") in people}
-        linked.update(link["from"] for link in context.get("links", []) if link.get("to") in people)
+    people = set() if intent == "date" else named_people(board_cards, context.get("question"))
+    if not people and intent != "date" and re.search(
+        r"\b(?:у него|у нее|его|ее|у этого человека|у этой сотрудницы)\b",
+        str(context.get("question") or "").casefold().replace("ё", "е"),
+    ):
+        focused = context.get("subjectId")
+        people = {card["id"] for card in board_cards if card.get("type") == "person" and card.get("id") == focused}
+    if len(people) > 1:
+        return "Уточни, о каком человеке вопрос."
+    if people:
+        links = [link for link in context.get("links", []) if link.get("status") != "error"]
+        linked = {link.get("to") for link in links if link.get("from") in people}
+        linked.update(link.get("from") for link in links if link.get("to") in people)
         cards = [card for card in cards if card.get("id") in linked]
-        if len(cards) != 1:
-            return "Уточни карточку. В материалах найдено несколько вариантов."
+        if not cards:
+            return missing
+    if len(cards) != 1:
+        return "Уточни карточку. В материалах найдено несколько вариантов."
     card = cards[0]
     status = STATUSES.get(card.get("status", "unreviewed"), "Не проверено.")
     if intent == "status" or status == "Ошибка.":
@@ -286,10 +401,37 @@ def answer_from_board(intent, context):
     label = card.get("label", "").strip()
     if not label:
         return missing
-    return f"{label.rstrip('.')}. {status}" if intent == "income" else label.rstrip(".") + "."
+    return f"{label.rstrip('.')}. {status}" if intent in ("income", "missing") else label.rstrip(".") + "."
 
 
-def load_reader(path, tokenizer_path):
+def explicit_intent(question):
+    text = " ".join(name_words(question))
+    if re.search(r"\b(?:документ|первоисточник|файл|строк|источник)\w*\b", text) and re.search(
+        r"\b(?:откуда|где|как\w*|назови|покажи|укажи|найди|нужен|нужны|дай)\b", text
+    ):
+        return "source"
+    if re.search(r"\b(?:сумм|доход|зарплат|выплат|оклад|ставк|заработ)\w*\b", text) and re.search(
+        r"\b(?:провер|подтверж|сомнен|достовер|надеж|довер|статус|метк|отме)\w*\b", text
+    ):
+        return "status"
+    if re.search(
+        r"\b(?:паспорт|прописк|телефон|инн|адрес)\w*\b|\b(?:место|город) рождения\b|\bгде родил\w+\b", text
+    ):
+        return "missing"
+    if re.search(r"\b(?:событи|происшеств|регистрац)\w*\b", text) and re.search(
+        r"\b(?:числ|днем|день|дата|дату|датир|когда|год)\w*\b", text
+    ):
+        return "date"
+    if re.search(r"\b(?:должност|специальност|професси|кем|позици)\w*\b", text):
+        return "role"
+    if re.search(r"\b(?:доход|оклад|зарплат|заработ|выплат|ставк)\w*\b", text):
+        return "income"
+    if re.search(r"\b(?:работодател|нанима|нанял)\w*\b|\bместо трудоустройства\b", text):
+        return "company"
+    return None
+
+
+def load_reader(path, tokenizer_path, *, use_explicit_intent=False):
     tokenizer = load_tokenizer(tokenizer_path)
     state = checkpoint_read(path)
     if state["tokenizer_sha256"] != tokenizer_hash(tokenizer_path) or state["tasks"] != list(TASKS):
@@ -302,6 +444,10 @@ def load_reader(path, tokenizer_path):
 
     @torch.inference_mode()
     def predict(question):
+        if use_explicit_intent:
+            explicit = explicit_intent(question)
+            if explicit:
+                return explicit
         tokens = encode(tokenizer, question)
         result = logits(model, output_ids, torch.tensor([tokens]), torch.tensor([len(tokens) - 1]))
         return tuple(TASKS)[int(result.argmax())]
@@ -318,11 +464,18 @@ if __name__ == "__main__":
     parser.add_argument("--evaluate-every", type=positive, default=20)
     parser.add_argument("--threads", type=positive, default=4)
     parser.add_argument("--batch-size", type=positive, default=4)
+    parser.add_argument("--accumulate", type=positive, default=4)
+    parser.add_argument("--warmup", type=decimal, default=0.08)
+    parser.add_argument("--weight-decay", type=decimal, default=0.05)
+    parser.add_argument("--label-smoothing", type=decimal, default=0.05)
+    parser.add_argument("--varied", action="store_true")
     parser.add_argument("--learning-rate", type=decimal, default=1e-4)
     parser.add_argument("--augment", action="store_true")
     parser.add_argument("--texts", type=Path)
     args = parser.parse_args()
     if args.learning_rate == 0:
         parser.error("Learning rate must be positive")
+    if not 0 < args.warmup < 1 or not 0 <= args.label_smoothing < 1:
+        parser.error("Warmup must be between 0 and 1, and label smoothing must be below 1")
     torch.set_num_threads(args.threads)
     train(args)
