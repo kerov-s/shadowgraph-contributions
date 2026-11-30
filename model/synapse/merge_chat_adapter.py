@@ -23,15 +23,21 @@ def merge(base_path, adapter_path, output):
     weights = base["model"]
     parameters = adapter["adapter"]
     prefixes = {key.removesuffix(".reduce") for key in parameters if key.endswith(".reduce")}
-    if set(parameters) != {prefix+"."+kind for prefix in prefixes for kind in ("reduce","expand")}:
+    low_rank = {prefix+"."+kind for prefix in prefixes for kind in ("reduce","expand")}
+    dense = parameters.keys() - low_rank
+    if not low_rank.issubset(parameters) or (dense and not metadata.get("trainAddedLayers")) or not dense.issubset(weights):
         raise ValueError("The adapter tensors are incomplete")
     with torch.no_grad():
+        for name in sorted(dense):
+            if weights[name].shape != parameters[name].shape:
+                raise ValueError("The trained tensor shape differs from its base")
+            weights[name].copy_(parameters[name])
         for prefix in sorted(prefixes):
             weight = weights[prefix+".weight"]
             update = parameters[prefix+".expand"] @ parameters[prefix+".reduce"]
             weight.add_(update.to(weight.dtype),alpha=2.0)
     output.parent.mkdir(parents=True,exist_ok=True)
-    checkpoint_save(output,{"version":1,"config":base["config"],"model":weights,
+    checkpoint_save(output,{"version":1,"kind":"merged-synapse-chat","config":base["config"],"model":weights,
                              "mode":"chat","context":metadata["context"],"step":adapter["step"],
                              "tokenizer_sha256":metadata["tokenizerSha256"]})
 

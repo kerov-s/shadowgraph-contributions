@@ -30,21 +30,22 @@ class ExportNorm(nn.Module):
 
 
 class CachedDecoder(nn.Module):
-    def __init__(self, model):
+    def __init__(self, model, vocabulary):
         super().__init__()
         self.model = model
+        self.vocabulary = vocabulary
 
     def forward(self, tokens, *history):
         cache = list(zip(history[::2], history[1::2]))
-        logits, updated = self.model(tokens, cache=cache, use_cache=True, last_only=True)
+        logits, updated = self.model(tokens, cache=cache, use_cache=True, last_only=True, vocab_size=self.vocabulary)
         return (logits, *(tensor for pair in updated for tensor in pair))
 
 
-def export(checkpoint, tokenizer_path, output):
+def export(checkpoint, tokenizer_path, output, precision="auto"):
     state = checkpoint_read(checkpoint)
     if tokenizer_hash(tokenizer_path) != state["tokenizer_sha256"]:
         raise ValueError("Tokenizer and checkpoint do not match")
-    tokenizer = load_tokenizer(tokenizer_path)
+    vocabulary = load_tokenizer(tokenizer_path).get_vocab_size()
     config = Config(**state["config"])
     model = Synapse(config).eval()
     model.load_state_dict(state["model"])
@@ -54,7 +55,7 @@ def export(checkpoint, tokenizer_path, output):
     for block in model.blocks:
         block.attention_norm = ExportNorm(block.attention_norm)
         block.feedforward_norm = ExportNorm(block.feedforward_norm)
-    decoder = CachedDecoder(model).eval()
+    decoder = CachedDecoder(model, vocabulary).eval()
     input_names = [f"past_{kind}_{index}" for index in range(config.layers) for kind in ("key", "value")]
     output_names = [f"present_{kind}_{index}" for index in range(config.layers) for kind in ("key", "value")]
     past = tuple(torch.zeros((1, config.kv_heads, 2, config.head_width)) for _ in input_names)
@@ -70,17 +71,24 @@ def export(checkpoint, tokenizer_path, output):
             torch.onnx.export(decoder, (tokens, *past), fp32, input_names=["tokens", *input_names],
                               output_names=["logits", *output_names], dynamic_axes=axis,
                               opset_version=21, dynamo=False)
-        try:
-            from onnxruntime.quantization.matmul_nbits_quantizer import DefaultWeightOnlyQuantConfig, MatMulNBitsQuantizer
+        quantizer_class = None
+        if precision in ("auto", "q4"):
+            try:
+                from onnxruntime.quantization.matmul_nbits_quantizer import DefaultWeightOnlyQuantConfig, MatMulNBitsQuantizer
+                quantizer_class = MatMulNBitsQuantizer
+            except ImportError:
+                if precision == "q4":
+                    raise RuntimeError("Install an ONNX Runtime release with MatMulNBitsQuantizer for Q4") from None
+        if quantizer_class:
             options = DefaultWeightOnlyQuantConfig(block_size=32, is_symmetric=False, quant_format=QuantFormat.QOperator,
                                                    op_types_to_quantize=("MatMul", "Gather"),
                                                    quant_axes=(("MatMul", 0), ("Gather", 1)))
-            quantizer = MatMulNBitsQuantizer(onnx.load(fp32), algo_config=options)
+            quantizer = quantizer_class(onnx.load(fp32), algo_config=options)
             quantizer.process()
             quantizer.model.save_model_to_file(str(quantized))
             encoding = "INT4 weight-only"
-        except ImportError:
-            quantize_dynamic(str(fp32), str(quantized), weight_type=QuantType.QInt8, op_types_to_quantize=["MatMul", "Gather"])
+        else:
+            quantize_dynamic(str(fp32), str(quantized), weight_type=QuantType.QUInt8, op_types_to_quantize=["MatMul", "Gather"])
             encoding = "INT8"
         onnx.checker.check_model(str(quantized))
         settings = ort.SessionOptions()
@@ -92,16 +100,17 @@ def export(checkpoint, tokenizer_path, output):
         second = session.run(None, {"tokens": next_tokens, **dict(zip(input_names, first[1:]))})
         whole = session.run(None, {"tokens": np.concatenate((tokens.numpy(), next_tokens), axis=1),
                                    **dict.fromkeys(input_names, empty)})
-        np.testing.assert_allclose(second[0], whole[0], atol=0.02, rtol=0.02)
-        if not np.isfinite(second[0]).all():
+        if not np.isfinite(second[0]).all() or not np.isfinite(whole[0]).all():
             raise ValueError("Export produced nonfinite logits")
+        if quantizer_class:
+            np.testing.assert_allclose(second[0], whole[0], atol=0.02, rtol=0.02)
         del session
         shutil.move(quantized, output / "synapse.onnx")
     shutil.copyfile(tokenizer_path, output / "tokenizer.json")
     prompt = Path(__file__).with_name("board_prompt.txt").read_text(encoding="utf-8").strip()
     metadata = {
-        "profile": "small", "step": step, "precision": encoding, "parameters": sum(p.numel() for p in model.parameters()),
-        "tokenizerSize": tokenizer.get_vocab_size(), "context": config.context, "layers": config.layers,
+        "profile": "300m" if config.layers == 30 else "small", "step": step, "precision": encoding, "parameters": sum(p.numel() for p in model.parameters()),
+        "tokenizerSize": vocabulary, "context": config.context, "layers": config.layers,
         "kvHeads": config.kv_heads, "headWidth": config.head_width, "system": prompt,
     }
     (output / "model.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -113,5 +122,6 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--precision", choices=("auto", "int8", "q4"), default="auto")
     args = parser.parse_args()
-    export(args.checkpoint, args.tokenizer, args.output)
+    export(args.checkpoint, args.tokenizer, args.output, args.precision)

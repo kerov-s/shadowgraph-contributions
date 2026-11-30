@@ -108,6 +108,7 @@ class Synapse(nn.Module):
         self.blocks = nn.ModuleList(Block(config) for _ in range(config.layers))
         self.norm = nn.RMSNorm(config.width, eps=1e-5)
         self.gradient_checkpointing = False
+        self.cast_embedding_to_compute = False
         self.reset_parameters()
 
     def reset_parameters(self):
@@ -137,6 +138,8 @@ class Synapse(nn.Module):
         angles = torch.outer(positions, frequencies)
         # Match the projection dtype under autocast before rotating Q and K.
         dtype = torch.get_autocast_dtype(x.device.type) if torch.is_autocast_enabled(x.device.type) else x.dtype
+        if self.cast_embedding_to_compute and x.dtype != dtype:
+            x = x.to(dtype)
         cos, sin = angles.cos().to(dtype), angles.sin().to(dtype)
         next_cache = []
         for index, block in enumerate(self.blocks):

@@ -1753,13 +1753,15 @@
     const end=withoutDay.match(/(?:^|\s)(?:погода|прогноз\s+погоды|weather(?:\s+forecast)?|forecast)$/iu);
     const explicit=start||end;
     if(!explicit&&!previous)return null;
+    if(!start&&end&&/^(?:объясни|определи|переведи|что (?:значит|такое)|define|explain|translate)(?=$|[\s:,])/iu.test(withoutDay))return null;
 
     const where=(start?withoutDay.slice(start[0].length):end?withoutDay.slice(0,end.index):withoutDay.replace(/^а(?:\s+|$)/iu,'')).replace(/^[\s:,]+|[\s,.]+$/gu,'');
     const prefix=where.match(/^(?:в|во|для|in|for|at)\s+(.+)$/iu);
     const bare=(prefix?.[1]||where).replace(/^(?:город(?:е)?|хутор(?:е)?|село|селе|деревня|деревне|пос[её]лок|пос[её]лке)(?:\s+|$)/iu,'');
     const regionOnly=previous?.place&&new RegExp('^[\\p{L}-]+\\s+'+regionEnding+'$','iu').test(bare);
-    const regionSuffix=bare.match(new RegExp('^(.+?)\\s+([\\p{L}-]+\\s+'+regionEnding+')$','iu'));
-    const [name,...qualifiers]=regionOnly?[previous.place.split(',')[0],bare]
+    const regionSuffix=bare.match(new RegExp('^(.+?)\\s+(?:(?:в|во)\\s+)?([\\p{L}-]+\\s+'+regionEnding+')$','iu'));
+    const previousName=previous?.location?.name||previous?.place?.split(',')[0]||'';
+    const [name,...qualifiers]=regionOnly?[previousName,bare]
       :regionSuffix&&!bare.includes(',')?regionSuffix.slice(1):bare.split(',');
     const alias=normalize(name.trim());
     const glued=alias.match(/^в(.+)$/u)?.[1];
@@ -1767,8 +1769,11 @@
     const place=coordinates(bare)?bare:[Object.hasOwn(weatherPlaces,key)?weatherPlaces[key]:name.trim(),...qualifiers.map(value=>value.trim())].join(', ');
     if(!explicit){
       const waitingForPlace=!previous.place&&!stopWords.has(normalize(where.split(/\s/u,1)[0]));
+      const previousForms=localityVariants(previousName);
+      const samePlace=alias===normalize(previousName)||previousForms.includes(alias)||localityVariants(alias).includes(normalize(previousName));
+      const scopedPlace=qualifiers.length&&samePlace;
       if(prefix&&stopWords.has(normalize(prefix[1].split(/\s/u,1)[0])))return null;
-      if(where&&!coordinates(place)&&(!(prefix||key!==alias||waitingForPlace)||!weatherPlace.test(place)))return null;
+      if(where&&!coordinates(place)&&(!(prefix||key!==alias||waitingForPlace||regionOnly||scopedPlace)||!weatherPlace.test(place)))return null;
       if(!where&&!dayMatch&&!hours)return null;
     }
     const day=dayMatch?weatherDays[dayMatch]:previous?.day||'current';
@@ -1783,7 +1788,8 @@
     const inflected=normalize(name).match(/^(.*[-\s])?([а-я-]{3,}?)(ом|ем|ой|ей|ого|ому|ах|ях|е|у|ю)$/u);
     if(!inflected)return [];
     const [,prefix='',stem,ending]=inflected;
-    const endings=/^(?:ом|ем|ого|ому)$/u.test(ending)?['ый','ий','','ный']
+    const endings=/^(?:ах|ях)$/u.test(ending)?['ы','и','','а','я','о','ь']
+      :/^(?:ом|ем|ого|ому)$/u.test(ending)?['ый','ий','','ный']
       :/^(?:ой|ей)$/u.test(ending)?['ая','яя','а','я']:['','а','я','о','ь'];
     return endings.map(suffix=>prefix+stem+suffix);
   }
@@ -1811,25 +1817,29 @@
       const usable=found=>(found.results||[]).filter(item=>typeof item.name==='string'&&Number.isFinite(item.latitude)&&Number.isFinite(item.longitude)
         &&(!item.feature_code||/^PPL/.test(item.feature_code))&&inRegion(item,qualifiers));
       onStage('Ищу населённый пункт в Open-Meteo');
-      let places=usable(await find(name));
+      const placesFromName=usable(await find(name));
       const requested=normalize(name);
-      const matches=places.filter(item=>{
-        const value=normalize(item.name);
-        return value===requested||value.startsWith(requested+'-')||value.startsWith(requested+' ');
-      });
+      let places=placesFromName.filter(item=>normalize(item.name)===requested);
       const variants=localityVariants(name);
-      if(matches.length)places=matches;
-      else if(variants.length){
+      if(!places.length&&variants.length){
         onStage('Проверяю другие формы названия');
         const alternatives=await Promise.allSettled(variants.map(async term=>usable(await find(term)).filter(item=>normalize(item.name)===term)));
         signal?.throwIfAborted();
-        places=alternatives.flatMap(result=>result.status==='fulfilled'?result.value:[]);
+        const isPlural=/(?:ах|ях)$/u.test(requested);
+        const exactForms=results=>results.flatMap(result=>result.status==='fulfilled'?result.value:[]);
+        places=isPlural?exactForms(alternatives.slice(0,2)):[];
+        if(!places.length)places=exactForms(alternatives);
       }
       if(!places.length&&qualifiers.length)places=usable(await find([name,...qualifiers].join(', ')));
+      if(!places.length&&!variants.length)places=placesFromName;
       const unique=new Map(places.map(item=>[labelForPlace(item)+'|'+item.latitude.toFixed(3)+'|'+item.longitude.toFixed(3),item]));
       places=[...unique.values()].sort((a,b)=>(b.population||0)-(a.population||0));
       if(!places.length)return {...response('Место не найдено',['Добавь страну или регион после запятой, попробуй местное написание или введи координаты.']),weatherContext:query};
-      if(places.length>1){
+      const [first,second]=places;
+      const dominant=second&&!qualifiers.length&&normalize(first.name)===normalize(second.name)&&/^PPLA\d?$/u.test(first.feature_code||'')
+        &&first.population>=100000&&first.population>=10*(second.population||1)
+        &&places.every(item=>normalize(item.name)===normalize(first.name)&&item.country_code===first.country_code);
+      if(places.length>1&&!dominant){
         const labels=places.map(labelForPlace);
         return {...response('Какое место выбрать?',['Выбери населённый пункт или напиши регион отдельным сообщением.']),
           weatherContext:query,weatherOptions:places.slice(0,10).map((location,index)=>{
@@ -1838,7 +1848,7 @@
               query:{...query,location}};
           })};
       }
-      city=places[0];
+      city=first;
     }
     onStage('Запрашиваю прогноз для выбранного места');
     const forecast=await fetchJson('https://api.open-meteo.com/v1/forecast',{latitude:city.latitude,longitude:city.longitude,
