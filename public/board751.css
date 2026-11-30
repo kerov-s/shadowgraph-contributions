@@ -258,6 +258,18 @@ body:not(.home67):has(#synapse751:not([hidden])) #toast{top:calc(var(--top65,64p
 .synapse-prompts751[hidden],#synapseSend751[hidden],#synapseStop[hidden]{display:none}
 .synapse-modes button:focus-visible,#synapseSend751:focus-visible,#synapseStop:focus-visible{outline:2px solid var(--synapse-accent);outline-offset:2px}
 .synapse-compose751 small{display:block;margin-top:8px;color:var(--muted736,#b2a7bd);font-size:11px}
+.synapse-training,.synapse-correction{
+  margin-top:9px;color:var(--muted736,#b2a7bd);font-size:11px
+}
+.synapse-training summary,.synapse-correction summary{cursor:pointer;width:fit-content}
+.synapse-training button,.synapse-correction button{
+  padding:4px 7px;border:1px solid var(--synapse-line);border-radius:7px;background:transparent;color:inherit;
+  font:inherit;text-decoration:none
+}
+.synapse-correction>div{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.synapse-training button{margin-top:5px}
+.synapse-training button:hover:enabled,.synapse-correction button:hover:enabled{background:var(--active736,#362d43)}
+.synapse-correction [role="status"]{margin-top:6px}
 .sr-only751{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
 @media(max-width:1150px){.app #workspace .bottomtools{bottom:72px}}
 @media(max-width:600px){

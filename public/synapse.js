@@ -16,6 +16,57 @@
     return tokens;
   }
   const features=text=>[...featureCounts(text).keys()];
+  const learningTypes=Object.freeze({
+    overview:'Сводка',connections:'Связи',sources:'Источники',review:'Что проверить',
+    income:'Доход',employment:'Работа',birth:'Дата рождения'
+  });
+  const correctionAliases=Object.freeze({
+    сводка:'overview',сводку:'overview',сводке:'overview',связи:'connections',связях:'connections',
+    источники:'sources',источниках:'sources',проверку:'review',проверке:'review',
+    доход:'income',доходе:'income',доходах:'income',зарплату:'income',зарплате:'income',
+    работу:'employment',работе:'employment',должность:'employment',должности:'employment',
+    'дату рождения':'birth','дате рождения':'birth'
+  });
+  function correctionIntent(message){
+    const phrase=normalize(message).trim().replace(/[.?!]+$/u,'')
+      .match(/^(?:нет[, ]+я (?:спрашивал(?:а)? )?|это вопрос )(?:про|о|об) (.+)$/u)?.[1];
+    return phrase&&Object.hasOwn(correctionAliases,phrase)?correctionAliases[phrase]:null;
+  }
+  function questionSignature(text){
+    const tokens=features(String(text).slice(0,240));
+    return [...new Set(tokens.map(token=>{
+      let hash=2166136261;
+      for(let i=0;i<token.length;i++)hash=Math.imul(hash^token.charCodeAt(i),16777619);
+      return hash>>>0;
+    }))].slice(0,96).sort((a,b)=>a-b);
+  }
+  function learningExamples(data){
+    return data?.version===1&&Array.isArray(data.examples)?data.examples.slice(-80).filter(entry=>
+      entry&&Object.hasOwn(learningTypes,entry.type)&&Array.isArray(entry.signature)&&
+      entry.signature.length>=4&&entry.signature.length<=96&&entry.signature.every(value=>
+        Number.isSafeInteger(value)&&value>=0&&value<=0xffffffff)): [];
+  }
+  function learnQuestion(data,question,type){
+    if(!Object.hasOwn(learningTypes,type))return null;
+    const signature=questionSignature(question);
+    if(signature.length<4)return null;
+    const key=signature.join(',');
+    const examples=learningExamples(data).filter(entry=>entry.signature.join(',')!==key);
+    return {version:1,examples:[...examples,{type,signature}].slice(-80)};
+  }
+  function learnedQuestion(data,question){
+    const signature=questionSignature(question);
+    if(signature.length<4)return null;
+    const seen=new Set(signature),scores=new Map();
+    for(const entry of learningExamples(data)){
+      const shared=new Set(entry.signature.filter(value=>seen.has(value))).size;
+      const similarity=shared/(seen.size+entry.signature.length-shared);
+      if(similarity===1)return entry.type;
+      if(similarity>=.72)scores.set(entry.type,Math.max(similarity,scores.get(entry.type)||0));
+    }
+    const [best, runnerUp]=[...scores].sort((a,b)=>b[1]-a[1]);
+    return best&&best[1]-(runnerUp?.[1]||0)>=.1?best[0]:null;
+  }
   function intentVector(text,vocabulary,idf){
     const vector=[];
     let squares=0;
@@ -342,12 +393,12 @@
     return response('Максимальная указанная ставка дохода',lines,capped([...refs.values()],24));
   }
 
-  function careerReply(question,nodes,byId,pairs,previousIncome,{subject=null,previous=null}={}){
+  function careerReply(question,nodes,byId,pairs,previousIncome,{subject=null,previous=null,forced=null}={}){
     const text=normalize(question).replace(/[^\p{L}\p{N}\s-]+/gu,' ').trim().replace(/\s+/g,' ');
-    const work=/(?:^| )(?:работ(?:а(?:ет|ют|л[аи]?|ть)?|ы|у|е|ой)|мест[оа] работы|работодател\p{L}*|должност\p{L}*|професси\p{L}*)(?= |$)/u.test(text);
-    const income=/(?:^| )(?:доход\p{L}*|зарплат\p{L}*|оклад\p{L}*|заработ\p{L}*|зарабат\p{L}*)(?= |$)/u.test(text);
+    const work=forced?forced==='employment':/(?:^| )(?:работ(?:а(?:ет|ют|л[аи]?|ть)?|ы|у|е|ой)|мест[оа] работы|работодател\p{L}*|должност\p{L}*|професси\p{L}*)(?= |$)/u.test(text);
+    const income=forced?forced==='income':/(?:^| )(?:доход\p{L}*|зарплат\p{L}*|оклад\p{L}*|заработ\p{L}*|зарабат\p{L}*)(?= |$)/u.test(text);
     const countingCards=/^(?:а )?сколько (?:всего )?(?:карточ|узл|объект|связ|запис|файл)/u.test(text);
-    if(countingCards)return null;
+    if(countingCards&&!forced)return null;
     const addition=/слож\p{L}*|сумм\p{L}*|(?:^| )(?:посчитай|подсчитай|рассчитай|всего|итого|общ(?:ий|его|ую|ая|их)|совокупн\p{L}*)(?= |$)/u.test(text);
     const aggregate=addition&&(income||previousIncome?.length&&/(?:^| )(?:все|весь|их)(?: |$)/u.test(text));
     if(!work&&!income&&!aggregate)return null;
@@ -369,7 +420,7 @@
     const boardQuestion=scopedBoard||/^(?:кто|где|покажи|перечисли|у кого|сколько|какой доход|какая зарплата|какая работа|(?:собери|сделай|составь) таблицу)(?: |$)/u.test(text)
       || /^(?:а )?(?:доходы?|зарплата|работа|должности|работа и доход)$/u.test(text);
     const followTotal=aggregate&&!scopedBoard&&/^а /u.test(text)&&contextPeople.length>0;
-    if(!target&&!boardQuestion&&!mentioned.length&&!aggregate&&!subject&&!group)return null;
+    if(!forced&&!target&&!boardQuestion&&!mentioned.length&&!aggregate&&!subject&&!group)return null;
     if(aggregate&&!group&&!followTotal&&!target&&!subject&&!mentioned.length)
       return incomeTotal(nodes.filter(node=>node.type==='income'&&node.review!=='error'));
 
@@ -472,10 +523,10 @@
     const pad=value=>String(value).padStart(2,'0');
     return {key:year+'-'+pad(month)+'-'+pad(day),label:pad(day)+'.'+pad(month)+'.'+year,year};
   }
-  function birthDatesReply(question,nodes,byId,pairs,previous,subject){
+  function birthDatesReply(question,nodes,byId,pairs,previous,subject,forced=false){
     const text=normalize(question).trim();
-    if(!/(?:дат[аеуы] рождения|год рождения|день рождения|(?:когда|кто)[^?!.]{0,32}\sродил(?:ся|ась|ись)|date of birth|birthdays?)/u.test(text))return null;
-    if(/^(?:что такое|что значит) /u.test(text)&&!hasBoardScope(text))return null;
+    if(!forced&&!/(?:дат[аеуы] рождения|год рождения|день рождения|(?:когда|кто)[^?!.]{0,32}\sродил(?:ся|ась|ись)|date of birth|birthdays?)/u.test(text))return null;
+    if(!forced&&/^(?:что такое|что значит) /u.test(text)&&!hasBoardScope(text))return null;
     const people=nodes.filter(node=>node.type==='person'&&node.review!=='error');
     const named=namedCards(question,people);
     const all=/(?:^|\s)(?:всех|все|каждого|каждой|каждому|по всем)(?=$|[\s?,.!])/u.test(text);
@@ -1013,10 +1064,11 @@
       ...(clusters.length?{table:{headings:['Участники','Размер'],rows:capped(clusters,12).map(group=>[capped(group,6).map(id=>byId.get(id).label).join(', '),String(group.length)]),
         rowRefs:capped(clusters,12).map(group=>capped(group,6).map(id=>cardRef(byId.get(id))))}}:{})};
   }
-  function summarize(question,project,model,typeName,previousAges=null,previousIncome=null,previous=null,{selectedIds=[]}={}) {
+  function summarize(question,project,model,typeName,previousAges=null,previousIncome=null,previous=null,{selectedIds=[],learned=null}={}) {
     const {nodes,edges,files}=project;
     const requested=normalize(question).trim();
-    const classified=model?classify(question,model)?.name:null;
+    const corrected=Object.hasOwn(learningTypes,learned)?learned:null;
+    const classified=corrected||(model?classify(question,model)?.name:null);
     const reported=classified==='report'&&!hasBoardScope(requested)&&!/черновик|отчет|pdf|пдф|итоговый документ|для экспорта/u.test(requested);
     const intent=classified==='code'||reported?null:classified;
     const byId=new Map(nodes.map(node=>[node.id,node])),degree=new Map(),pairs=new Map();
@@ -1028,35 +1080,43 @@
         pairs.get(id).push(edge);
       }
     }
-    const structured=graphReply(question,project,byId,pairs,previous,selectedIds,typeName);
-    if(structured)return structured;
-    const ordinal=followOrdinal(question,previous,byId);
-    if(ordinal&&!ordinal.subject)return response('Уточни человека',['В предыдущем ответе людей: '+ordinal.count+'. Напиши имя как на карточке.']);
-    const relation=relationReply(question,nodes,byId,pairs,previous,selectedIds);
-    if(relation)return relation;
-    const metric=metricReply(question,project,byId,pairs,typeName);
-    if(metric)return metric;
-    const ranking=highestIncome(question,nodes,byId,pairs);
-    if(ranking)return ranking;
-    const timedCareer=/(?:зарплат|доход|работ|зарабат)/u.test(requested)
-      &&/(?:^|\s)(?:в|за|на|до|после|с|по)(?: период)?\s+(?:19|20)\d{2}\b/u.test(requested);
-    const detailed=timedCareer||/сравни|сопостав|отлича|противореч|совпада|почему|объясни|проанализируй|обобщи|сделай вывод|что известно|что говорит|подтвержда|обоснуй|только/u.test(requested);
-    const scoped=ordinal?.question||question;
-    const previousPeople=previous?.incomePeople||previous?.followUp?.ids;
-    const previousPerson=previousPeople?.length===1?previousPeople[0]:null;
-    const focused=selectedIds.length===1?selectedIds[0]:previous?.focusId||previousPerson;
-    const focusedPerson=contextualQuestion(question)&&focused&&byId.get(focused)?.type==='person'?
-      byId.get(focused):null;
-    const subject=ordinal?.subject||(!namedCards(question,nodes.filter(node=>node.type==='person')).length?focusedPerson:null);
-    const births=birthDatesReply(scoped,nodes,byId,pairs,previous,subject);
-    if(births)return births;
-    const datedCareer=careerAtYear(scoped,nodes,byId,pairs,previous,subject,selectedIds,ordinal);
-    if(datedCareer)return datedCareer;
-    if(detailed&&!ordinal)return null;
-    const factual=ageReply(scoped,nodes,byId,pairs,previousAges,subject)
-      ||careerReply(scoped,nodes,byId,pairs,previousIncome,{subject,previous})||boardFacts(scoped,nodes,byId,pairs,subject)
-      ||tableReply(question,nodes,pairs,typeName,previous);
-    if(factual)return factual;
+    if(corrected==='birth'||corrected==='income'||corrected==='employment'){
+      const focused=selectedIds.length===1?byId.get(selectedIds[0]):null;
+      const subject=focused?.type==='person'?focused:null;
+      if(corrected==='birth')return birthDatesReply(question,nodes,byId,pairs,previous,subject,true);
+      return careerReply(question,nodes,byId,pairs,previousIncome,{subject,previous,forced:corrected});
+    }
+    if(!corrected){
+      const structured=graphReply(question,project,byId,pairs,previous,selectedIds,typeName);
+      if(structured)return structured;
+      const ordinal=followOrdinal(question,previous,byId);
+      if(ordinal&&!ordinal.subject)return response('Уточни человека',['В предыдущем ответе людей: '+ordinal.count+'. Напиши имя как на карточке.']);
+      const relation=relationReply(question,nodes,byId,pairs,previous,selectedIds);
+      if(relation)return relation;
+      const metric=metricReply(question,project,byId,pairs,typeName);
+      if(metric)return metric;
+      const ranking=highestIncome(question,nodes,byId,pairs);
+      if(ranking)return ranking;
+      const timedCareer=/(?:зарплат|доход|работ|зарабат)/u.test(requested)
+        &&/(?:^|\s)(?:в|за|на|до|после|с|по)(?: период)?\s+(?:19|20)\d{2}\b/u.test(requested);
+      const detailed=timedCareer||/сравни|сопостав|отлича|противореч|совпада|почему|объясни|проанализируй|обобщи|сделай вывод|что известно|что говорит|подтвержда|обоснуй|только/u.test(requested);
+      const scoped=ordinal?.question||question;
+      const previousPeople=previous?.incomePeople||previous?.followUp?.ids;
+      const previousPerson=previousPeople?.length===1?previousPeople[0]:null;
+      const focused=selectedIds.length===1?selectedIds[0]:previous?.focusId||previousPerson;
+      const focusedPerson=contextualQuestion(question)&&focused&&byId.get(focused)?.type==='person'?
+        byId.get(focused):null;
+      const subject=ordinal?.subject||(!namedCards(question,nodes.filter(node=>node.type==='person')).length?focusedPerson:null);
+      const births=birthDatesReply(scoped,nodes,byId,pairs,previous,subject);
+      if(births)return births;
+      const datedCareer=careerAtYear(scoped,nodes,byId,pairs,previous,subject,selectedIds,ordinal);
+      if(datedCareer)return datedCareer;
+      if(detailed&&!ordinal)return null;
+      const factual=ageReply(scoped,nodes,byId,pairs,previousAges,subject)
+        ||careerReply(scoped,nodes,byId,pairs,previousIncome,{subject,previous})||boardFacts(scoped,nodes,byId,pairs,subject)
+        ||tableReply(question,nodes,pairs,typeName,previous);
+      if(factual)return factual;
+    }
     if (intent&&!nodes.length&&!files.length)
       return response('На доске пока пусто',['Добавь карточку или файл, чтобы разобрать материалы проекта.']);
     const counts='Карточки: '+nodes.length+' · Связи: '+edges.length+' · Файлы: '+files.length+'.';
@@ -1067,7 +1127,7 @@
     const hubs=capped([...degree].sort((a,b)=>b[1]-a[1]));
 
     const terms=words(requested).filter(word=>word!=='лет');
-    const precise=capped(nodes.map(node=>{
+    const precise=corrected?[]:capped(nodes.map(node=>{
       const label=normalize(node.label).trim();
       if (label.length<2)return {node,score:0};
       if (requested===label || (label.length>=4&&requested.includes(label)))return {node,score:50+label.length};
@@ -1746,7 +1806,7 @@
     return {answer:answer.slice(0,8500),model:typeof model==='string'&&/^[a-z\d_.-]{1,80}$/iu.test(model)?model:''};
   }
 
-  const api={features,intentVector,softmax,classify,quickReply,summarize,hasBoardScope,boardContext,boardSearch,
+  const api={features,intentVector,softmax,classify,learningTypes,learningExamples,learnQuestion,learnedQuestion,correctionIntent,quickReply,summarize,hasBoardScope,boardContext,boardSearch,
     semanticCandidates,semanticAnswer,localDraftInput,groundedDraft,narrativePrediction,annotateNarrative,isCodeQuestion,markdownTableAt,serializeTable,weatherQuery,weatherReply,webQuery,webReply,generalReply,cloudReply};
   if(typeof module==='object'&&module.exports)module.exports=api;
   else window.ShadowSynapse=api;
