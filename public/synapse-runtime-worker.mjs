@@ -109,7 +109,12 @@ async function draft(context) {
 
 self.addEventListener('message', async ({ data }) => {
   try {
-    const result = data.kind === 'search' ? await search(data.payload) : await draft(data.payload);
+    let result;
+    if (data.kind === 'chat') {
+      const { chat } = await import('./synapse-general.mjs');
+      result = await chat(data.payload, stage => self.postMessage({ id: data.id, stage }),
+        text => self.postMessage({ id: data.id, text }));
+    } else result = data.kind === 'search' ? await search(data.payload) : await draft(data.payload);
     self.postMessage({ id: data.id, result });
   } catch (error) {
     self.postMessage({ id: data.id, error: String(error?.message || error) });

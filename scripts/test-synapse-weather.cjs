@@ -5,6 +5,8 @@ const settlements = [
   { name: 'Равнинный', admin1: 'Саратовская область', country: 'Россия', latitude: 52.41528, longitude: 46.38111, feature_code: 'PPL' },
   { name: 'Равнинный', admin1: 'Ростовская область', country: 'Россия', latitude: 47.85187, longitude: 40.60037, feature_code: 'PPL' }
 ];
+const pluralCity = { name: 'Ленты', admin1: 'Ростовская область', country: 'Россия', latitude: 47.72, longitude: 40.23, feature_code: 'PPLA2', population: 221312 };
+const singularVillage = { name: 'Лента', admin1: 'Пермский край', country: 'Россия', latitude: 59, longitude: 56, feature_code: 'PPL', population: 2767 };
 const dates = Array.from({ length: 7 }, (_, index) => '2026-12-0' + (index + 1));
 const hours = dates.flatMap(date => Array.from({ length: 24 }, (_, index) => date + 'T' + String(index).padStart(2, '0') + ':00'));
 const calls = [];
@@ -16,7 +18,8 @@ async function main() {
     calls.push(url);
     if (url.hostname === 'geocoding-api.open-meteo.com') {
       const name = url.searchParams.get('name').toLowerCase();
-      return Response.json({ results: name === 'равнинный' ? settlements : [] });
+      const places = {равнинный:settlements,лентах:[{...singularVillage,name:'Лентахты'}],ленты:[pluralCity],лента:[singularVillage]};
+      return Response.json({ results: places[name] || [] });
     }
     assert.equal(url.hostname, 'api.open-meteo.com');
     return Response.json({
@@ -50,6 +53,19 @@ async function main() {
     assert.equal(week.table.rows.length, 7);
     assert.equal(calls.at(-1).searchParams.get('forecast_days'), '7');
     assert.equal(weatherQuery('Доход людей на доске', forecast.weatherContext), null);
+
+    const plural = weatherQuery('какая погода завтра в лентах');
+    const city = await weatherReply(plural);
+    assert.match(city.title, /Ленты.*Ростовская/u);
+    assert.match(city.text[0], /^Завтра/u);
+    assert.equal(calls.at(-1).searchParams.get('latitude'), '47.72');
+    const clarification = weatherQuery('ленты в ростовской области', plural);
+    assert.equal(clarification?.place, 'ленты, ростовской области');
+    assert.equal(clarification.day, 'tomorrow');
+    assert.match((await weatherReply(clarification)).title, /Ленты.*Ростовская/u);
+    assert.equal(weatherQuery('Ростовской области', plural)?.place, 'лентах, Ростовской области');
+    assert.equal(weatherQuery('расскажи о работе', plural), null);
+    assert.equal(weatherQuery('объясни погода', plural), null);
   } finally {
     globalThis.fetch = fetchBefore;
   }

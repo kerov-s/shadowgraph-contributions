@@ -3,6 +3,7 @@ import unittest
 import torch
 from torch import nn
 
+from chat_preferences import orpo_loss
 from sft_board_cases import PROBES
 from train_chat_cuda import Adapter, collate, epoch_batches, schedule
 
@@ -38,6 +39,15 @@ class TestChatTraining(unittest.TestCase):
     def test_gold_have_four_balanced_categories(self):
         self.assertEqual([len(entries) for entries in PROBES.values()],[10,10,10,10])
         self.assertEqual(len({prompt for entries in PROBES.values() for prompt,_ in entries}),40)
+
+    def test_preference_objective_rewards_chosen_and_penalizes_rejected(self):
+        chosen = torch.tensor([-0.25, -3.5], requires_grad=True)
+        rejected = torch.tensor([-3.5, -0.25], requires_grad=True)
+        loss = orpo_loss(chosen, rejected, .1)
+        self.assertLess(loss[0].item(), loss[1].item())
+        loss.sum().backward()
+        self.assertTrue(torch.all(chosen.grad < 0))
+        self.assertTrue(torch.all(rejected.grad > 0))
 
 
 if __name__=="__main__":

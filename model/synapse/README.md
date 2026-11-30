@@ -116,6 +116,29 @@ python model/synapse/sft_report.py --run ../sft-run --output ../sft-report
 
 Контрольная ошибка пишется в `eval-loss.json`. Файлы `generations-*.json` содержат прямые ответы на 40 контрольных вопросов, по десять на код, общий диалог, чтение источников и доску. `last.pt` нужен для возобновления с `--resume`. `best.pt` содержит адаптеры и хэш основы, выбранные по контрольной ошибке.
 
+После прогона слейте адаптер с той же основой. Экспортируйте два варианта и запустите те же контрольные вопросы на каждом из файлов ONNX. Сравните правильность фактов, качество кода и размер, прежде чем подключать модель к интерфейсу.
+
+```powershell
+python model/synapse/merge_chat_adapter.py --base ../expanded-small/initial.pt --adapter ../sft-run/best.pt --output ../sft-run/merged.pt
+python model/synapse/export_onnx.py --checkpoint ../sft-run/merged.pt --tokenizer ../tokenizer.json --output ../sft-run/int8 --precision int8
+python model/synapse/export_onnx.py --checkpoint ../sft-run/merged.pt --tokenizer ../tokenizer.json --output ../sft-run/q4 --precision q4
+python model/synapse/evaluate_onnx.py ../sft-run/int8 --chat-probes --output ../sft-run/int8-answers.json
+python model/synapse/evaluate_onnx.py ../sft-run/q4 --chat-probes --output ../sft-run/q4-answers.json
+```
+
+### Доводка после контрольного замера
+
+Проверяйте контрольную ошибку вместе с содержанием ответов. Если модель пишет связно, добавьте примеры по её промахам и запустите ещё одну эпоху с меньшей скоростью обучения. Скрипт ниже готовит 1 200 синтетических пар с несколькими источниками, ложными подсказками и расхождениями, сохраняет 650 диалогов из исходного корпуса для повторения и откладывает 120 новых вопросов. Это набор для доводки по источникам. Промахи в коде и общем диалоге дополните по результатам контрольного замера.
+
+```powershell
+python model/synapse/refine_chat_data.py --source ../sft-data --tokenizer ../tokenizer.json --output ../sft-refine
+python model/synapse/train_chat_cuda.py --base ../sft-run/merged.pt --from-chat --protected-board ../board/best.pt --tokenizer ../tokenizer.json --data ../sft-refine --output ../sft-refined-run --epochs 1 --batch-size 32 --microbatch 1 --context 640 --peak-lr 2e-5 --minimum-lr 5e-6
+```
+
+После доводки можно слить новый адаптер и запустить отдельный прогон с теми же параметрами, `--preferences ../sft-refine/preferences.jsonl` и новым каталогом вывода. ORPO считает ошибки ответа и сравнивает предпочтительный и отвергнутый варианты без второй модели. После этого повторите контрольные вопросы на квантованных весах. [Описание ORPO](https://aclanthology.org/2024.emnlp-main.626/)
+
+При остановке прогресса `--train-added-layers` обучает 16 добавленных слоёв, выходную нормализацию и общую таблицу входных и выходных токенов. Слой вывода использует те же веса, что и таблица токенов. Для первых 14 слоёв по-прежнему используются адаптеры. `--optimizer-8bit` включает отдельную зависимость `bitsandbytes` и уменьшает память состояний оптимизатора. Перед долгим запуском измерьте пиковое использование памяти на своей системе. [Поддерживаемые конфигурации bitsandbytes](https://huggingface.co/docs/bitsandbytes/main/en/installation)
+
 Храните учебные файлы JSONL в UTF-8 в отдельной папке рядом с репозиторием, например `../synapse-training/`. Для предобучения каждая строка содержит текст. Для обучения диалогу используйте пары реплик. Первой репликой может быть необязательная роль `system`.
 
 ```json
