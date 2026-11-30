@@ -101,7 +101,7 @@
   const ordinalQuestion=/^(?:а\s+)?(?:у|про|для)\s+(первого|первой|второго|второй|третьего|третьей|четвертого|четвертой|пятого|пятой|\d+)(?:-го|-й)?(?:\s+(какой (?:был )?доход|какая (?:была )?зарплата|где работа(?:л[аи]?|ет)))?[\s?!.,]*$/u;
   const careerYearFollow=/^(?:а\s+)?(?:в|за)\s+((?:19|20)\d{2})(?:\s+год(?:у|а)?)?[\s?!.,]*$/u;
   const hasBoardScope=(question,previous)=>Boolean(previous?.followUp&&ordinalQuestion.test(normalize(question).trim()))
-    ||Boolean(previous?.careerYear&&careerYearFollow.test(normalize(question).trim()))
+    ||Boolean((previous?.careerYear||previous?.careerComparison)&&careerYearFollow.test(normalize(question).trim()))
     ||/(?:^|\s)(?:(?:на|в|по)\s+(?:(?:этой|текущей)\s+)?доске|(?:в|по)\s+(?:(?:этом|текущем)\s+)?проект[еу]|(?:из|в|на|по)\s+(?:этой|выбранной|текущей)\s+карточк[еи]|(?:все|эти|выбранные)\s+карточки|(?:дат[аеуы] рождения|год рождения|день рождения)\s+(?:у\s+)?(?:всех|каждого|каждой|людей)|когда\s+все\s+родились)(?=$|[^\p{L}\p{N}])/iu.test(question);
   function markdownTableAt(lines,start){
     function cells(line=''){
@@ -249,6 +249,198 @@
     const single=(dated||label).match(/(?:^|[·,:]\s*|\b(?:in|for)\s+|(?:^|\s)(?:в|за)\s+)((?:19|20)\d{2})(?:\s*г(?:\.|од(?:у|а)?)?)?\s*$/iu);
     const known=Number(single?.[1]);
     return year<=known&&known<=lastYear;
+  }
+
+  function compareCareer(question,nodes,byId,pairs,previous,subject){
+    const text=normalize(question).trim(),prior=previous?.careerComparison;
+    const years=[...new Set([...text.matchAll(/\b(?:19|20)\d{2}\b/gu)].map(match=>Number(match[0])))];
+    const comparison=/сравн|сопостав|разниц|изменил/u.test(text)&&/доход|зарплат|оклад|зарабат/u.test(text);
+    const follow=prior&&/^(?:а\s+)?(?:теперь |только )?(?:(?:за|в) \d{4}|(?:только )?(?:подтвержденн\p{L}*|проверенн\p{L}*|(?:тех,? )?кто сменил работу))[\s?!.]*$/u.test(text);
+    if(!comparison&&!follow||years.length>2)return null;
+    if(follow&&years.length===1)years.unshift(prior.years[0]===years[0]?prior.years[1]:prior.years[0]);
+    if(follow&&!years.length)years.push(...prior.years);
+    if(years.length!==2)return null;
+    years.sort((a,b)=>a-b);
+    const confirmed=/подтвержденн|проверенн/u.test(text)||Boolean(follow&&prior.confirmed);
+    const changed=/сменил\p{L}*\s+(?:работ|работодател|компани)/u.test(text)||Boolean(follow&&prior.changed);
+    const people=nodes.filter(node=>node.type==='person'&&node.review!=='error');
+    const named=namedCards(question,people);
+    const ids=subject?[subject.id]:named.length?named.map(person=>person.id):follow?prior.ids:null;
+    const careerComparison={years,confirmed,changed,ids};
+    function related(card,kind){
+      const found=new Map();
+      for(const edge of pairs.get(card.id)||[]){
+        if(edge.review==='error')continue;
+        const other=byId.get(edge.from===card.id?edge.to:edge.from);
+        if(other?.type===kind&&other.review!=='error')found.set(other.id,other);
+      }
+      return [...found.values()];
+    }
+    function employerAt(jobs,year){
+      const verified=jobs.filter(job=>appliesInYear(job,year)&&(!confirmed||job.review==='confirmed'));
+      const employers=verified.flatMap(job=>related(job,'organization').filter(card=>!confirmed||card.review==='confirmed'));
+      return {jobs:verified,employers:[...new Map(employers.map(card=>[card.id,card])).values()]};
+    }
+    function payAt(cards,year){
+      const found=new Map();
+      for(const card of cards){
+        if((confirmed&&card.review!=='confirmed')||!appliesInYear(card,year))continue;
+        const value=incomeValue(card);
+        if(!value)continue;
+        const unit=JSON.stringify([value.currency,value.unit,value.tax,value.approximate]);
+        const key=JSON.stringify([unit,value.minor]);
+        if(!found.has(key))found.set(key,{unit,value,refs:[]});
+        found.get(key).refs.push(card);
+      }
+      return [...found.values()];
+    }
+    const rows=[],rowRefs=[],refs=new Map(),matches=[];
+    let incomparable=0,unknownEmployer=0;
+    for(const person of people){
+      if(ids&&!ids.includes(person.id))continue;
+      const jobs=related(person,'employment');
+      const employers=changed?years.map(year=>employerAt(jobs,year)):[];
+      if(changed){
+        if(employers.some(({employers})=>employers.length!==1)){unknownEmployer++;continue}
+        if(employers[0].employers[0].id===employers[1].employers[0].id)continue;
+      }
+      const jobIncome=jobs.filter(job=>related(job,'person').length===1).flatMap(job=>related(job,'income'));
+      const payCards=[...new Map([...related(person,'income'),...jobIncome].map(card=>[card.id,card])).values()];
+      const [before,after]=years.map(year=>payAt(payCards,year));
+      if(!before.length&&!after.length)continue;
+      if(rows.length===40)break;
+      const pair=before.length===1&&after.length===1&&before[0].unit===after[0].unit;
+      if(!pair)incomparable++;
+      const format=records=>records.map(({value:v})=>(v.approximate?'≈ ':'')+moneyFormat(v.minor)+' '+v.currency+' / '+v.unit+(v.tax?' · '+v.tax:'')).join('\n')||'—';
+      const delta=pair?after[0].value.minor-before[0].value.minor:null;
+      const difference=delta===null?'—':(delta>0?'+':'')+moneyFormat(delta)+' '+after[0].value.currency;
+      rows.push([person.label,...(changed?[employers.map(entry=>entry.employers[0].label).join(' → ')]:[]),format(before),format(after),difference]);
+      matches.push(person.id);
+      const evidence=[person,...employers.flatMap(entry=>[...entry.jobs,...entry.employers]),
+        ...before.flatMap(entry=>entry.refs),...after.flatMap(entry=>entry.refs)];
+      const sources=[...new Map(evidence.map(card=>[card.id,cardRef(card)])).values()];
+      rowRefs.push(sources);
+      for(const source of sources)refs.set(source.id,source);
+    }
+    const notes=[];
+    if(!rows.length)notes.push('Не нашёл записей, которые подходят под все условия.');
+    if(unknownEmployer)notes.push('Пропущено без однозначного работодателя за оба года: '+unknownEmployer+'.');
+    if(incomparable)notes.push('Разница указана для одной сопоставимой суммы в каждом году, в той же валюте и с той же периодичностью.');
+    return {...response('Сравнение доходов · '+years.join(' → '),notes,capped([...refs.values()],40)),careerComparison,
+      ...(rows.length?{followUp:{question:'Доход по доске',ids:matches},table:{
+        headings:['Человек',...(changed?['Смена работодателя']:[]),...years.map(String),'Разница'],rows,rowRefs}}:{})};
+  }
+
+  function addressHypothesis(question,nodes,byId,pairs,selectedIds){
+    const text=normalize(question);
+    const period=text.match(/\b(?:19|20)\d{2}\b/u)?.[0];
+    if(!period||!/одн(?:ом|ому|ин|им)\s+(?:и том же\s+)?адрес|одинаков\p{L}*\s+адрес|общ\p{L}*\s+адрес/u.test(text))return null;
+    const organizations=nodes.filter(node=>node.type==='organization'&&node.review!=='error');
+    const explicit=namedCards(question,organizations);
+    const selection=organizations.filter(node=>selectedIds.includes(node.id));
+    const companies=explicit.length?explicit:selection;
+    if(companies.length!==2)return response('Уточни две компании',['Выбери связь между компаниями или назови обе компании полностью.'],capped(companies,8).map(cardRef));
+    const year=Number(period);
+    const findings=companies.map(company=>{
+      const records=[];
+      for(const edge of pairs.get(company.id)||[]){
+        const card=byId.get(edge.from===company.id?edge.to:edge.from);
+        if(card?.type!=='address'||edge.review==='error'||card.review==='error')continue;
+        const why=String(edge.label||'')+' '+String(edge.detail||'');
+        const address=normalize(card.address?.formatted||card.label).replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+        const yearKnown=appliesInYear(card,year)||appliesInYear({label:why},year);
+        const workplace=/работ|офис|фактическ|место деятельности/u.test(normalize(why));
+        if(!address)continue;
+        const confirmed=card.review==='confirmed'&&edge.review==='confirmed'&&workplace&&yearKnown;
+        records.push({card,address,confirmed,
+          status:confirmed?'Подтверждённое место работы':!yearKnown?'Период не подтверждён':!workplace?'Адрес без отметки о месте работы':'Запись требует проверки'});
+      }
+      return {company,records};
+    });
+    const [first,second]=findings.map(item=>item.records.filter(record=>record.confirmed));
+    const common=first.filter(a=>second.some(b=>a.address===b.address));
+    const title=common.length?'Есть подтверждённое совпадение':
+      first.length&&second.length?'Подтверждённые адреса расходятся':'Для вывода недостаточно подтверждений';
+    const rows=[],rowRefs=[];
+    for(const {company,records} of findings){
+      if(!records.length){
+        rows.push([company.label,'—','Связанной карточки адреса нет']);
+        rowRefs.push([cardRef(company)]);continue;
+      }
+      for(const {card,status} of capped(records,12)){
+        rows.push([company.label,card.label,status]);rowRefs.push([cardRef(company),cardRef(card)]);
+      }
+    }
+    return {...response(title,['Проверенный год · '+year+'.',...(common.length?
+      ['Общий подтверждённый адрес: '+[...new Set(common.map(record=>record.card.label))].join(', ')+'.']:[])]),
+      table:{headings:['Компания','Адрес','Что подтверждает запись'],rows,rowRefs}};
+  }
+
+  function boardTimeline(question,nodes){
+    const text=normalize(question);
+    if(!/хронологи|что происходило|лента событи/u.test(text))return null;
+    const monthNames=['январ','феврал','март','апрел','ма','июн','июл','август','сентябр','октябр','ноябр','декабр'];
+    const monthIndex=value=>monthNames.findIndex(prefix=>value.startsWith(prefix));
+    const range=text.match(/(?:^|\s)с\s+(\p{L}+)\s+(?:по|до)\s+(\p{L}+)/u);
+    const monthRange=range&&range.slice(1).map(monthIndex);
+    const year=Number(text.match(/\b(?:19|20)\d{2}\b/u)?.[0]);
+    const rows=[];
+    for(const card of nodes){
+      if(card.review==='error')continue;
+      const event=card.eventDate||card.properties?.eventDate||
+        (card.type==='event'||card.type==='date'?card.date||card.properties?.date||card.label:'');
+      const publication=card.publicationDate||card.properties?.publicationDate;
+      for(const [value,kind] of [[event,'Событие'],[publication,'Публикация']]){
+        const date=parseBirthDate(value);
+        if(!date?.key||date.key.length!==10||year&&date.year!==year)continue;
+        const month=Number(date.key.slice(5,7))-1;
+        if(monthRange?.every(index=>index>=0)){
+          const [start,end]=monthRange;
+          if(start<=end?(month<start||month>end):(month<start&&month>end))continue;
+        }
+        rows.push({card,date:date.key,kind});
+      }
+    }
+    rows.sort((a,b)=>a.date.localeCompare(b.date)||a.card.label.localeCompare(b.card.label,'ru'));
+    if(!rows.length)return response('Хронология',['В выбранном периоде нет карточек с полной датой события или публикации.']);
+    const shown=capped(rows,40);
+    return {...response('Хронология',['Записей за период: '+rows.length+'.']),
+      table:{headings:['Дата','Карточка','Тип даты'],rows:shown.map(({card,date,kind})=>[date,card.label,kind]),
+        rowRefs:shown.map(({card})=>[cardRef(card)])}};
+  }
+
+  function boardChanges(question,project,byId){
+    const text=normalize(question);
+    if(!/что изменилось (?:с прошлого раза|на доске|в проекте)|изменения (?:с прошлого раза|на доске)|сравни версии доски/u.test(text))
+      return null;
+    const recent=project.history?.at(-1);
+    if(!recent?.before)return response('Изменения доски',['В истории пока нет предыдущей версии для сравнения.']);
+    const rows=[],sources=[];
+    for(const [key,label,fields] of [
+      ['nodes','Карточка',['label','type','detail','review','fileId']],
+      ['edges','Связь',['label','from','to','detail','review']],
+      ['files','Файл',['name','size','type']],
+    ]){
+      const index=records=>new Map(records.map((value,i)=>[value.id||('legacy-'+i),value]));
+      const old=index(recent.before[key]||[]);
+      const now=index(project[key]||[]);
+      for(const id of new Set([...old.keys(),...now.keys()])){
+        const before=old.get(id),after=now.get(id);
+        if(before&&after&&fields.every(field=>before[field]===after[field]))continue;
+        const state=before?after?'Исправлено':'Удалено':'Добавлено';
+        const title=(after||before).label||(after||before).name||id;
+        const refs=key==='nodes'&&after?[cardRef(after)]:[];
+        if(key==='edges'&&after){
+          for(const id of new Set([after.from,after.to]))if(byId.has(id))refs.push(cardRef(byId.get(id)));
+        }
+        rows.push([label,state,title]);sources.push(refs);
+      }
+    }
+    if(!rows.length)return response('Изменения доски',['Содержимое карточек, связей и файлов совпадает с предыдущей версией.']);
+    const notes=['Изменений: '+rows.length+'.','Выводы стоит перепроверить, если они ссылались на исправленную или удалённую запись.'];
+    if(rows.length>40)notes.push('Показаны первые 40 записей.');
+    return {...response('Изменения доски',notes),table:{
+      headings:['Объект','Действие','Запись'],rows:capped(rows,40),rowRefs:capped(sources,40)}};
   }
 
   function careerAtYear(question,nodes,byId,pairs,previous,subject,selectedIds,ordinal){
@@ -426,7 +618,7 @@
 
     const title=work&&income?'Работа и доход по доске':work?'Работа по доске':'Доход по доске';
     const requestedNames=target?words(target).map(nameStem):[];
-    const selected=mentioned.length?mentioned:group?contextPeople:subject?[subject]:target?people.filter(person=>{
+    const selected=subject?[subject]:mentioned.length?mentioned:group?contextPeople:target?people.filter(person=>{
       const name=words(person.label).map(nameStem);
       return requestedNames.length&&requestedNames.every(part=>name.includes(part));
     }):followTotal?contextPeople:people;
@@ -1064,7 +1256,7 @@
       ...(clusters.length?{table:{headings:['Участники','Размер'],rows:capped(clusters,12).map(group=>[capped(group,6).map(id=>byId.get(id).label).join(', '),String(group.length)]),
         rowRefs:capped(clusters,12).map(group=>capped(group,6).map(id=>cardRef(byId.get(id))))}}:{})};
   }
-  function summarize(question,project,model,typeName,previousAges=null,previousIncome=null,previous=null,{selectedIds=[],learned=null}={}) {
+  function summarize(question,project,model,typeName,previousAges=null,previousIncome=null,previous=null,{selectedIds=[],learned=null,subjectId=null}={}) {
     const {nodes,edges,files}=project;
     const requested=normalize(question).trim();
     const corrected=Object.hasOwn(learningTypes,learned)?learned:null;
@@ -1080,13 +1272,20 @@
         pairs.get(id).push(edge);
       }
     }
+    const override=byId.get(subjectId)?.type==='person'?byId.get(subjectId):null;
     if(corrected==='birth'||corrected==='income'||corrected==='employment'){
       const focused=selectedIds.length===1?byId.get(selectedIds[0]):null;
-      const subject=focused?.type==='person'?focused:null;
+      const subject=override||(focused?.type==='person'?focused:null);
       if(corrected==='birth')return birthDatesReply(question,nodes,byId,pairs,previous,subject,true);
       return careerReply(question,nodes,byId,pairs,previousIncome,{subject,previous,forced:corrected});
     }
     if(!corrected){
+      const changes=boardChanges(question,project,byId);
+      if(changes)return changes;
+      const hypothesis=addressHypothesis(question,nodes,byId,pairs,selectedIds);
+      if(hypothesis)return hypothesis;
+      const chronological=boardTimeline(question,nodes);
+      if(chronological)return chronological;
       const structured=graphReply(question,project,byId,pairs,previous,selectedIds,typeName);
       if(structured)return structured;
       const ordinal=followOrdinal(question,previous,byId);
@@ -1106,9 +1305,11 @@
       const focused=selectedIds.length===1?selectedIds[0]:previous?.focusId||previousPerson;
       const focusedPerson=contextualQuestion(question)&&focused&&byId.get(focused)?.type==='person'?
         byId.get(focused):null;
-      const subject=ordinal?.subject||(!namedCards(question,nodes.filter(node=>node.type==='person')).length?focusedPerson:null);
+      const subject=override||ordinal?.subject||(!namedCards(question,nodes.filter(node=>node.type==='person')).length?focusedPerson:null);
       const births=birthDatesReply(scoped,nodes,byId,pairs,previous,subject);
       if(births)return births;
+      const comparison=compareCareer(scoped,nodes,byId,pairs,previous,subject);
+      if(comparison)return comparison;
       const datedCareer=careerAtYear(scoped,nodes,byId,pairs,previous,subject,selectedIds,ordinal);
       if(datedCareer)return datedCareer;
       if(detailed&&!ordinal)return null;
@@ -1738,7 +1939,20 @@
     if(!query.trim())return response('Что найти в интернете?',['Введи тему или вопрос. Например, «Почему бывает северное сияние?»']);
     const siteSearch=new URL('https://duckduckgo.com/');
     siteSearch.searchParams.set('q',query);
-    const withSearchLink=(answer,sources=[])=>({...answer,webSources:sources,webSearchUrl:siteSearch.href});
+    const withSearchLink=(answer,sources=[])=>{
+      const fingerprints=new Map();
+      const marked=sources.map(item=>{
+        const key=normalize(item.excerpt).replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+        if(key.length<85)return item;
+        const match=fingerprints.get(key);
+        if(match)return {...item,sameExcerptAs:match};
+        fingerprints.set(key,item.title);
+        return item;
+      });
+      const duplicates=marked.filter(item=>item.sameExcerptAs).length;
+      return {...answer,text:duplicates?[...answer.text,'Одинаковая выдержка встречается на нескольких страницах. Открой публикации, чтобы проверить первоисточник.']:answer.text,
+        webSources:marked,webSearchUrl:siteSearch.href};
+    };
     const options={signal,credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'};
     async function get(url,init={}){
       const result=await fetch(url,{...options,...init});

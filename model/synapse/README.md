@@ -74,6 +74,48 @@ python model/synapse/export_onnx.py --checkpoint ../synapse-practice/run/last.pt
 
 Команда `python model/synapse/board_reader.py --initialize ../synapse-small/run/last.pt --tokenizer ../synapse-small/tokenizer.json --output ../synapse-300m/base --steps 240 --evaluate-every 30` запускает первый этап. Продолжение принимает контрольную точку того же профиля через `--initialize`. Параметр `--augment` добавляет варианты формулировок, а `--texts` подмешивает учебные тексты из JSONL. Проверь совпадение токенизатора с исходными весами.
 
+#### Повторное обучение Синапса 300M
+
+Следующий запуск продолжает обучение с локальной контрольной точки 300M. `--varied` добавляет новые формулировки и формы имён в разных падежах. АдамW использует линейный разогрев и косинусное снижение темпа. Четырнадцать слоёв, перенесённых из small, обновляются с коэффициентом 0,2, остальные с коэффициентом 1.
+
+```powershell
+python model/synapse/board_reader.py --initialize ../synapse-300m/base/best.pt --tokenizer ../synapse-small/tokenizer.json --output ../synapse-300m/revision --steps 56 --evaluate-every 8 --batch-size 4 --accumulate 4 --learning-rate 0.00012 --augment --varied --texts model/synapse/examples/board-reader-texts.jsonl
+python model/synapse/evaluate_board_reader.py --checkpoint ../synapse-300m/revision/best.pt --tokenizer ../synapse-small/tokenizer.json --data ../synapse-practice/data/heldout.jsonl --output ../synapse-300m/revision/results.json --grounded-routing
+python model/synapse/read_board.py --checkpoint ../synapse-300m/revision/best.pt --tokenizer ../synapse-small/tokenizer.json --board board-context.json --question "Какую должность занимает человек?"
+```
+
+`read_board.py` принимает контекст с массивами `cards`, `links` и `materials`. Можно передать `--subject-id` для вопроса с местоимением. `--model-only-routing` проверяет определение типа вопроса только по весам. Без этого флага запросы с явным указанием даты, источника или другого факта сначала распознаются правилами.
+
+#### Корпус общего чата
+
+`python model/synapse/dialogue_corpus.py --output ../synapse-300m/dialogue` собирает 15 000 синтетических диалогов и отдельные файлы для проверки. Учебные категории содержат общие вопросы, код, чтение источников, вычисления и вопросы с отсутствующими сведениями. Это шаблоны с вымышленными данными и параметрами. Контрольные примеры используют другие идентификаторы, но те же семейства задач.
+
+Для этапа на тексте упакуйте `train-text.jsonl` и `dev-text.jsonl` с `run.py prepare --mode text`. Затем запустите `run.py train --profile 300m --initialize <веса 300M> --warmup 0.08 --weight-decay 0.05` с путями к упакованным файлам. Для диалогового этапа упакуйте `train-chat.jsonl` и `dev-chat.jsonl` через `--mode chat` и передайте веса этапа на тексте через `--initialize`. При обучении диалогу градиент считается по токенам реплик ассистента. Используйте один токенизатор на обоих этапах.
+
+### Обучение общего чата на CUDA
+
+Сохраните рабочий чекпоинт для доски отдельно. Для старта общего чата используйте `initial.pt` с шага 0 первого расширения small, прежде чем обновлялись веса классификатора доски. Программа проверяет, что чекпоинты различны, и сверяет SHA-256 весов доски после обучения.
+
+Сборщик `sft_data.py` использует русские и английские диалоги OpenAssistant, инструкции Dolly, код из CodeFeedback, вопросы с источниками из SQuAD v2, задачи GSM8K и вымышленные доски SHADOWGRAPH. Деревья чатов, статьи и доски распределяются по наборам целиком. Состав и атрибуция пишутся в `manifest.json`.
+
+| Исходный файл | Источник |
+| --- | --- |
+| `oasst.jsonl.gz` | [OpenAssistant Conversations](https://huggingface.co/datasets/OpenAssistant/oasst1/tree/fdf72ae), файл `2023-04-12_oasst_ready.messages.jsonl.gz`, Apache-2.0 |
+| `dolly.jsonl` | [Databricks Dolly 15k](https://huggingface.co/datasets/databricks/databricks-dolly-15k), файл `databricks-dolly-15k.jsonl`, CC BY-SA 3.0 |
+| `code.jsonl` | [CodeFeedback-Filtered-Instruction](https://huggingface.co/datasets/m-a-p/CodeFeedback-Filtered-Instruction/tree/a08c213), одноимённый JSONL, Apache-2.0 |
+| `squad.json` | [Stanford SQuAD v2](https://rajpurkar.github.io/SQuAD-explorer/), файл `train-v2.0.json`, CC BY-SA 4.0 |
+| `gsm8k.jsonl` | [GSM8K](https://github.com/openai/grade-school-math), файл `grade_school_math/data/train.jsonl`, MIT |
+
+```powershell
+python model/synapse/sft_data.py --sources ../sft-sources --tokenizer ../tokenizer.json --output ../sft-data --context 640
+python model/synapse/train_chat_cuda.py --base ../expanded-small/initial.pt --protected-board ../board/best.pt --tokenizer ../tokenizer.json --data ../sft-data --output ../sft-run --epochs 2 --batch-size 32 --microbatch 1 --context 640
+python model/synapse/sft_report.py --run ../sft-run --output ../sft-report
+```
+
+На видеокартах с небольшим объёмом памяти скрипт обучает адаптеры LoRA поверх замороженной основы. Автоматически выбирается bf16 или fp16. Пакет из 32 примеров собирается из микропакетов. Позиции системы и пользователя маскируются значением `-100`, а суммарная ошибка нормируется по числу токенов ответов. Используется существующий словарь на 1 269 токенов.
+
+Контрольная ошибка пишется в `eval-loss.json`. Файлы `generations-*.json` содержат прямые ответы на 40 контрольных вопросов, по десять на код, общий диалог, чтение источников и доску. `last.pt` нужен для возобновления с `--resume`. `best.pt` содержит адаптеры и хэш основы, выбранные по контрольной ошибке.
+
 Храните учебные файлы JSONL в UTF-8 в отдельной папке рядом с репозиторием, например `../synapse-training/`. Для предобучения каждая строка содержит текст. Для обучения диалогу используйте пары реплик. Первой репликой может быть необязательная роль `system`.
 
 ```json

@@ -73,13 +73,16 @@ def evaluate(predict, examples):
 
 def main(args):
     torch.set_num_threads(args.threads)
-    predict, step = load_reader(args.checkpoint, args.tokenizer)
+    predict, step = load_reader(args.checkpoint, args.tokenizer, use_explicit_intent=args.grounded_routing)
     standard = [(index, record["task"], json.loads(record["messages"][1]["content"]), record["messages"][2]["content"])
                 for index, record in cases(args.data, args.per_task)]
     mixed = [(index, task, context, expected)
              for index, (task, context, expected) in enumerate(multi_person_boards(), 1)]
     start = time.perf_counter()
-    results = {"step": step, "standard": evaluate(predict, standard), "mixed": evaluate(predict, mixed)}
+    # The published 24-question chart takes the first three rows of each category.
+    preview = [index for index, _ in cases(args.data, 3)]
+    results = {"step": step, "groundedRouting": args.grounded_routing, "previewCases": preview,
+               "standard": evaluate(predict, standard), "mixed": evaluate(predict, mixed)}
     results["seconds"] = round(time.perf_counter() - start, 2)
     args.output.write_text(json.dumps(results, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     for name in ("standard", "mixed"):
@@ -96,6 +99,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--per-task", type=int, default=8)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--grounded-routing", action="store_true")
     args = parser.parse_args()
     if min(args.threads, args.per_task) < 1:
         parser.error("Pass positive thread and case counts")

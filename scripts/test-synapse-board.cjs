@@ -173,4 +173,64 @@ synapse.annotateNarrative('Иван Речной выступил на встр�
 assert.deepEqual(narrative.relations.map(({from,to,label,label64})=>[from,to,label,label64.path]),[['p','o','работает в','строка 2']]);
 const grounded=synapse.localDraftInput('Покажи дату',synapse.boardContext('Иван Речной',topology));
 assert.equal(synapse.groundedDraft('Иван Речной родился в 2003 году.',grounded),'');
+
+const careerFixture={nodes:[
+  {id:'a',type:'person',label:'Вера Ветрова'},
+  {id:'b',type:'person',label:'Иван Ветров'},
+  ...['Студия Луч','Бюро Маяк'].map((label,i)=>({id:'org'+i,label,type:'organization',review:'confirmed'})),
+  ...[2024,2025].map((year,i)=>({id:'job'+i,type:'employment',review:'confirmed',label:'Аналитик · '+year})),
+  ...[2024,2025,2026].map((year,i)=>({id:'pay'+i,type:'income',review:'confirmed',
+    finance:{amount:50000+i*6500,currency:'RUB',period:'месяц',when:String(year)},label:(50000+i*6500)+' RUB / месяц · '+year})),
+  {id:'dup',type:'income',review:'confirmed',label:'50000 RUB / месяц · 2024'},
+  {id:'doubt',type:'income',review:'doubtful',label:'90000 RUB / месяц · 2025'},
+  {id:'other',type:'income',review:'confirmed',label:'80000 RUB / месяц · 2024'}
+],edges:[
+  ...['job0','job1','pay0','pay1','pay2','dup','doubt'].map(to=>({from:'a',to,label:'связано'})),
+  {from:'job0',to:'org0',label:'работает в'}, {from:'job1',to:'org1',label:'работает в'}, {from:'b',to:'other',label:'доход'}
+],files:[]};
+const careerQuestion='Сравни подтверждённые доходы за 2024 и 2025 годы. Оставь только тех, кто сменил работу.';
+const careerCompare=synapse.summarize(careerQuestion,careerFixture,model,String);
+assert.equal(careerCompare.table.rows.length,1);
+assert.deepEqual(careerCompare.table.rows[0].map(s=>s.replace(/\s/g,'')),
+  ['ВераВетрова','СтудияЛуч→БюроМаяк','50000RUB/месяц','56500RUB/месяц','+6500RUB']);
+assert.ok(careerCompare.table.rowRefs[0].some(ref=>ref.id==='dup'));
+assert.ok(!careerCompare.table.rowRefs[0].some(ref=>ref.id==='doubt'));
+const fresh=synapse.summarize('А за 2026?',careerFixture,model,String,null,null,careerCompare);
+assert.deepEqual(fresh.careerComparison.years,[2024,2026]);
+assert.equal(fresh.table,undefined);
+careerFixture.nodes.find(node=>node.id==='pay1').finance.period='год';
+const incommensurate=synapse.summarize(careerQuestion,careerFixture,model,String);
+assert.equal(incommensurate.table.rows[0].at(-1),'—');
+const correctedPerson=synapse.summarize('Какой доход у Веры Ветровой?',careerFixture,model,String,
+  null,null,null,{subjectId:'b'});
+assert.ok(correctedPerson.refs.some(ref=>ref.id==='other'));
+assert.ok(!correctedPerson.refs.some(ref=>ref.id==='pay0'));
+
+const evidence={nodes:[
+  {id:'east',type:'organization',label:'Бюро Восток'},
+  {id:'north',type:'organization',label:'Студия Север'},
+  {id:'a1',type:'address',label:'Лесная улица, 5',review:'confirmed'},
+  {id:'a2',type:'address',label:'Лесная улица, 5',review:'confirmed'},
+  {id:'opening',type:'event',label:'Открытие офиса',eventDate:'2024-04-09',publicationDate:'2024-05-02'},
+  {id:'audit',type:'event',label:'Проверка',eventDate:'2024-07-09'},
+],edges:[
+  {from:'east',to:'a1',label:'Адрес офиса в 2024',review:'confirmed'},
+  {from:'north',to:'a2',label:'Адрес офиса',review:'confirmed'},
+],files:[]};
+const hypothesis='Бюро Восток и Студия Север работали по одному адресу в 2024 году?';
+assert.equal(synapse.summarize(hypothesis,evidence,model,String).title,'Для вывода недостаточно подтверждений');
+evidence.edges[1].label='Адрес офиса в 2024';
+assert.equal(synapse.summarize(hypothesis,evidence,model,String).title,'Есть подтверждённое совпадение');
+evidence.nodes.find(node=>node.id==='a2').label='Садовая улица, 8';
+assert.equal(synapse.summarize(hypothesis,evidence,model,String).title,'Подтверждённые адреса расходятся');
+const chronology=synapse.summarize('Что происходило с марта по июнь 2024?',evidence,model,String);
+assert.deepEqual(chronology.table.rows.map(([date,,kind])=>[date,kind]),
+  [['2024-04-09','Событие'],['2024-05-02','Публикация']]);
+evidence.history=[{before:structuredClone(evidence)}];
+evidence.nodes.find(node=>node.id==='audit').review='confirmed';
+evidence.edges.pop();
+evidence.files.push({id:'new-file',name:'акт.txt',type:'text/plain'});
+const edits=synapse.summarize('Что изменилось с прошлого раза?',evidence,model,String);
+assert.deepEqual(edits.table.rows.map(([,action])=>action),['Исправлено','Удалено','Добавлено']);
+assert.equal(edits.table.rowRefs[0][0].id,'audit');
 console.log('PASS — exact calculations, context, graph counts, source excerpts and follow-up tables');

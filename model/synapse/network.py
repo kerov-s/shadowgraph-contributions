@@ -31,6 +31,7 @@ class Config:
 PROFILES = {
     "120b": Config(65536, 12288, 80, 96, 8, 31552, 2048),
     "1b": Config(32768, 1536, 24, 24, 4, 7424, 2048),
+    "300m": Config(16384, 768, 30, 12, 4, 3456, 1024),
     "small": Config(16384, 768, 14, 12, 4, 2048, 1024),
     "tiny": Config(768, 96, 2, 4, 2, 256, 128),
 }
@@ -123,7 +124,7 @@ class Synapse(nn.Module):
         elif isinstance(module, nn.RMSNorm):
             nn.init.ones_(module.weight)
 
-    def forward(self, tokens, *, cache=None, use_cache=False, last_only=False, logits_mask=None):
+    def forward(self, tokens, *, cache=None, use_cache=False, last_only=False, logits_mask=None, vocab_size=None):
         length = tokens.size(1)
         start = cache[0][0].size(2) if cache is not None else 0
         if not length or start + length > self.config.context:
@@ -150,4 +151,4 @@ class Synapse(nn.Module):
             x = x[:, -1:]
         if logits_mask is not None:
             x = x[logits_mask]
-        return F.linear(self.norm(x), self.embedding.weight), next_cache if use_cache else None
+        return F.linear(self.norm(x), self.embedding.weight[:vocab_size]), next_cache if use_cache else None
