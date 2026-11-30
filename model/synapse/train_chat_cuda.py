@@ -191,7 +191,7 @@ def train(args):
     if args.batch_size%args.microbatch:
         raise ValueError("Effective batch must be divisible by the microbatch")
     device=torch.device("cuda")
-    dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    dtype=torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
     torch.manual_seed(args.seed)
     tokenizer=load_tokenizer(args.tokenizer)
     tokenizer_digest=tokenizer_hash(args.tokenizer)
@@ -257,7 +257,8 @@ def train(args):
         raise FileExistsError("Use --resume or a new output folder")
     else:
         initial={"phase":"baseline","gpu":torch.cuda.get_device_name(),"dtype":str(dtype),
-                 "total":total,"trainable":sum(param.numel() for param in train_params),**meta}
+                 "total":total,"trainable":sum(param.numel() for param in train_params),
+                 "vocabulary":tokenizer.get_vocab_size(),**meta}
         write_json(args.output/"progress.json",initial)
         print(json.dumps(initial,ensure_ascii=False),flush=True)
         measure()
