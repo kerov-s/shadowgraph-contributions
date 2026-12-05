@@ -1,0 +1,104 @@
+/* Public front page. Kept independent of the currently selected board theme. */
+#entryRoot:has(.sg-start) {
+  color-scheme: light;
+  background: #f6f5ef !important;
+  color: #171b20 !important;
+}
+.sg-start {
+  --paper: #f6f5ef;
+  --ink: #171b20;
+  --muted: #53606a;
+  --blue: #2546ec;
+  --line: #cfcec4;
+  --margin: clamp(20px, 5.2vw, 88px);
+  display: block;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.sg-start * { box-sizing: border-box }
+.sg-start__frame { width: min(100%, 1640px); margin-inline: auto; padding-inline: var(--margin) }
+.sg-start__mast { display: flex; justify-content: space-between; align-items: center; gap: 20px; min-height: 83px; border-bottom: 1px solid var(--line) }
+.sg-start__brand { display: inline-flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 750; letter-spacing: -.025em; color: var(--ink) }
+.sg-start__brand img { width: 30px; height: 30px; border-radius: 7px }
+.sg-start__mast nav, .sg-start__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px }
+#entryRoot .sg-start button, #entryRoot .sg-start a { font: inherit }
+#entryRoot .sg-start button { background: transparent; border: 0; color: inherit; margin: 0; cursor: pointer }
+#entryRoot .sg-start :is(button,a,h2[tabindex]):focus-visible { outline: 3px solid var(--blue); outline-offset: 4px }
+#entryRoot .sg-start .sg-start__nav { padding: 8px 11px; font-weight: 600; font-size: 14px; border-radius: 999px }
+#entryRoot .sg-start .sg-start__nav:hover { color: var(--blue); background: #e9e9e0 }
+#entryRoot .sg-start .sg-start__nav--film { display: inline-flex; align-items: center; gap: 8px }
+.sg-start__play { width: 20px; height: 20px; background: var(--ink); display: inline-grid; place-items: center; border-radius: 50% }
+.sg-start__play::after { content: ''; margin-left: 2px; border-left: 6px solid var(--paper); border-top: 4px solid transparent; border-bottom: 4px solid transparent }
+.sg-start__hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; column-gap: clamp(28px, 4vw, 70px); padding-block: clamp(54px, 7.3vw, 126px); min-height: min(760px, 84svh) }
+.sg-start__copy { position: relative; z-index: 1 }
+.sg-start__type { margin: 0 0 28px; color: #46505a; display: flex; gap: 12px; align-items: center; font-size: 14px; font-weight: 600; letter-spacing: .01em }
+.sg-start__type::before { content: ''; width: 34px; border-top: 2px solid var(--blue); flex: 0 0 auto }
+#entryRoot .sg-start h1 { margin: 0 0 30px; color: var(--ink); font-size: clamp(60px, 7.4vw, 122px); font-weight: 640; line-height: .96; letter-spacing: -.073em; overflow-wrap: normal }
+.sg-start h1 em { font-family: Georgia, "Times New Roman", serif; font-weight: 400; font-size: 1.18em; letter-spacing: -.072em; color: var(--blue) }
+.sg-start__lede { margin: 0; max-width: 39em; color: var(--muted); font-size: clamp(16px,1.3vw,21px); line-height: 1.56; text-wrap: pretty }
+.sg-start__actions { margin-top: clamp(27px, 3vw, 46px); gap: 10px }
+#entryRoot .sg-start .sg-start__cta { display: inline-flex; align-items: center; justify-content: center; gap: 16px; padding: 14px 22px; background: var(--ink); color: white; border: 1px solid var(--ink); border-radius: 999px; font-size: 15px; font-weight: 650; line-height: 1.3; min-height: 48px; text-decoration: none }
+#entryRoot .sg-start .sg-start__cta:hover { background: var(--blue); border-color: var(--blue); color: white }
+#entryRoot .sg-start .sg-start__cta--quiet { background: transparent; border-color: #b6b9b1; color: var(--ink) }
+#entryRoot .sg-start .sg-start__cta--quiet:hover { background: #e8e9df; border-color: var(--ink); color: var(--ink) }
+.sg-start__cta span { line-height: .9; font-size: 1.2em }
+.sg-start__object { position: relative; width: min(100%, 660px); justify-self: center; aspect-ratio: 1.12; display: grid; place-items: center; color: var(--blue); isolation: isolate; margin: 0 }
+.sg-start__object::before { content: ''; position: absolute; z-index: -1; inset: 3% 0; background-image: radial-gradient(circle, #253b7252 .75px, transparent .9px); background-size: 15px 15px; mask-image: radial-gradient(ellipse at center, black 44%, transparent 76%) }
+.sg-start__object img { display: block; width: 84%; height: auto; max-height: 100%; object-fit: contain; transform: rotate(9deg); filter: drop-shadow(0 17px 9px #0f24521b) }
+@media (hover:hover) and (prefers-reduced-motion:no-preference) {
+  .sg-start__object img { transition: transform .75s cubic-bezier(.2,.8,.2,1) }
+  .sg-start__object:hover img { transform: rotate(5deg) translateY(-5px) }
+}
+.sg-start__cross { position: absolute; width: 13px; height: 13px; color: #8d98b0 }
+.sg-start__cross:first-of-type { left: 3%; top: 4% }
+.sg-start__cross:last-of-type { right: 3%; bottom: 4% }
+.sg-start__cross::before,.sg-start__cross::after { content: ''; position: absolute; background: currentColor }
+.sg-start__cross::before { left: 0; right: 0; height: 1px; top: 6px }
+.sg-start__cross::after { top: 0; bottom: 0; width: 1px; left: 6px }
+.sg-start__story { background: #1b2549; color: #faf9f2; padding-block: clamp(48px, 6vw, 96px); scroll-margin-top: 10px }
+.sg-start__intro { display: grid; grid-template-columns: minmax(0,1.08fr) minmax(270px,.72fr); align-items: end; gap: clamp(20px,6vw,90px) }
+#entryRoot .sg-start h2 { margin: 0; font-size: clamp(38px, 5.6vw, 87px); letter-spacing: -.066em; font-weight: 590; line-height: 1.04; color: inherit; text-wrap: balance }
+#entryRoot .sg-start h2[tabindex]:focus-visible { outline-color: #a4baff }
+.sg-start__intro p, .sg-start__method dd { margin: 0; color: #d3d9ec; line-height: 1.65; text-wrap: pretty }
+.sg-start__intro p { font-size: clamp(17px,1.45vw,22px) }
+.sg-start__methods { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: clamp(22px,3vw,52px); margin: clamp(36px,5vw,75px) 0 0 }
+.sg-start__method { border-top: 1px solid #59617b; padding-top: 18px }
+.sg-start__method dt { margin-bottom: 10px; font-size: clamp(21px,2.1vw,32px); line-height: 1.2; letter-spacing: -.045em; font-weight: 600 }
+.sg-start__method dd { font-size: clamp(15px,1.1vw,17px) }
+#entryRoot .sg-start .sg-start__story .sg-start__cta { border-color: #f6f5ef; background: #f6f5ef; color: #1b2549 }
+#entryRoot .sg-start .sg-start__story .sg-start__cta:hover { background: #dde4ff; border-color: #dde4ff }
+#entryRoot .sg-start .sg-start__sample { color: #fff; padding: 10px; text-decoration: underline; text-underline-offset: 4px; font-weight: 600 }
+.sg-start__footer { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding-block: 25px; color: var(--muted); font-size: 14px }
+.sg-start__footer a { color: var(--ink); text-underline-offset: 3px }
+@media(max-width: 850px) {
+  .sg-start__hero { column-gap: 12px; grid-template-columns: minmax(0,1.16fr) minmax(0,.84fr) }
+  #entryRoot .sg-start h1 { font-size: clamp(52px,7.3vw,64px) }
+  .sg-start__intro { grid-template-columns: 1fr 1fr; gap: 30px }
+}
+@media(max-width: 640px) {
+  .sg-start__mast { min-height: 68px; gap: 5px }
+  .sg-start__brand { font-size: 13px; gap: 7px }
+  .sg-start__brand img { width: 26px; height: 26px }
+  .sg-start__mast nav { gap: 2px; flex-wrap: nowrap; justify-content: flex-end }
+  .sg-start__mast .sg-start__nav { white-space: nowrap }
+  .sg-start__film-extra { display: none }
+  #entryRoot .sg-start .sg-start__nav { padding: 7px 6px; font-size: 12px }
+  .sg-start__hero { grid-template-columns: minmax(0,1fr); min-height: 0; padding-block: 39px 24px; gap: 6px }
+  .sg-start__type { margin-bottom: 18px; font-size: 13px }
+  #entryRoot .sg-start h1 { font-size: clamp(55px,12vw,76px); margin-bottom: 18px }
+  .sg-start__lede { max-width: 32em; line-height: 1.48 }
+  .sg-start__actions { margin-top: 21px }
+  #entryRoot .sg-start .sg-start__cta { font-size: 14px; min-height: 44px; padding: 12px 16px; gap: 9px }
+  .sg-start__object { width: min(90%,350px); margin: 14px auto 0 }
+  .sg-start__intro, .sg-start__methods { grid-template-columns: 1fr }
+  .sg-start__intro { gap: 16px }
+  .sg-start__methods { gap: 23px }
+  .sg-start__footer { align-items: start; flex-direction: column; gap: 9px }
+}
+@media(max-width:370px) {
+  .sg-start { --margin: 16px }
+  #entryRoot .sg-start .sg-start__cta { padding-inline: 12px }
+}

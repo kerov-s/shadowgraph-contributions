@@ -2,7 +2,7 @@
   'use strict';
 
   const groups = [
-    ['.auth744 .login-form738 nav', 'auth'],
+    ['.access-page .access-switch', 'auth'],
     ['.sg-home-side67 nav', 'portal', 'vertical'],
     ['.sg-settings67 aside nav', 'settings', 'vertical'],
     ['.sg-policy-tabs67', 'policy'],
